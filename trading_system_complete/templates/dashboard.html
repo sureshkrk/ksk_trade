@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - Trading Pro{% endblock %}
+{% block page_title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <!-- Stats Cards Row -->
+    <div class="row g-4 mb-4">
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-primary">
+                    <i class="fas fa-chart-line"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="total-trades">0</h3>
+                    <p>Total Trades Today</p>
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-success">
+                    <i class="fas fa-rupee-sign"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="total-pnl">₹0</h3>
+                    <p>Today's P&L</p>
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-info">
+                    <i class="fas fa-percentage"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="win-rate">0%</h3>
+                    <p>Win Rate</p>
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-warning">
+                    <i class="fas fa-folder-open"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="open-positions">0</h3>
+                    <p>Open Positions</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pipeline Controls -->
+    <div class="row g-4 mb-4">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-cogs"></i> Pipeline Control</h5>
+                </div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Real-Time Data</h6>
+                                <button class="btn btn-success btn-sm" onclick="startPipeline('realtime')">
+                                    <i class="fas fa-play"></i> Start
+                                </button>
+                                <button class="btn btn-danger btn-sm" onclick="stopPipeline('realtime')">
+                                    <i class="fas fa-stop"></i> Stop
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-realtime">Stopped</span>
+                            </div>
+                        </div>
+                        
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Historical Data</h6>
+                                <button class="btn btn-primary btn-sm" onclick="startPipeline('historical')">
+                                    <i class="fas fa-download"></i> Run
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-historical">Ready</span>
+                            </div>
+                        </div>
+                        
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Paper Trading</h6>
+                                <button class="btn btn-info btn-sm" onclick="startPipeline('paper_trading')">
+                                    <i class="fas fa-play"></i> Start
+                                </button>
+                                <button class="btn btn-danger btn-sm" onclick="stopPipeline('paper_trading')">
+                                    <i class="fas fa-stop"></i> Stop
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-paper">Stopped</span>
+                            </div>
+                        </div>
+                        
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Live Trading</h6>
+                                <button class="btn btn-warning btn-sm" onclick="startPipeline('live_trading')">
+                                    <i class="fas fa-play"></i> Start
+                                </button>
+                                <button class="btn btn-danger btn-sm" onclick="stopPipeline('live_trading')">
+                                    <i class="fas fa-stop"></i> Stop
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-live">Stopped</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Charts Row -->
+    <div class="row g-4 mb-4">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-chart-candlestick"></i> Nifty 50</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="niftyChart" height="300"></canvas>
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-chart-line"></i> P&L Chart</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="pnlChart" height="300"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Recent Trades & Open Positions -->
+    <div class="row g-4">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-history"></i> Recent Trades</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover" id="recent-trades-table">
+                            <thead>
+                                <tr>
+                                    <th>Time</th>
+                                    <th>Direction</th>
+                                    <th>Strike</th>
+                                    <th>P&L</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="5" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-folder-open"></i> Open Positions</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover" id="open-positions-table">
+                            <thead>
+                                <tr>
+                                    <th>Symbol</th>
+                                    <th>Entry</th>
+                                    <th>Current</th>
+                                    <th>P&L</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="5" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/js/dashboard.js"></script>
+{% endblock %}

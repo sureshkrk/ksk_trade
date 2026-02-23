@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Accounts - Trading Pro{% endblock %}
+{% block page_title %}Account Management{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <div class="row">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h5><i class="fas fa-user"></i> Trading Accounts</h5>
+                    <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#addAccountModal">
+                        <i class="fas fa-plus"></i> Add Account
+                    </button>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover" id="accounts-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>User Name</th>
+                                    <th>Broker</th>
+                                    <th>Account Type</th>
+                                    <th>Margin Available</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="7" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+$(document).ready(function() {
+    loadAccounts();
+});
+
+async function loadAccounts() {
+    try {
+        const response = await fetch('/api/accounts');
+        const data = await response.json();
+        
+        const tbody = $('#accounts-table tbody');
+        if (data.status === 'success' && data.accounts && data.accounts.length > 0) {
+            tbody.html(data.accounts.map(acc => `
+                <tr>
+                    <td>${acc.account_id}</td>
+                    <td>${acc.user_name || 'N/A'}</td>
+                    <td>${acc.broker_name}</td>
+                    <td>${acc.account_type}</td>
+                    <td>₹${(acc.margin_available || 0).toLocaleString()}</td>
+                    <td><span class="badge bg-${acc.account_status === 'ACTIVE' ? 'success' : 'danger'}">${acc.account_status}</span></td>
+                    <td>
+                        <button class="btn btn-sm btn-info"><i class="fas fa-edit"></i></button>
+                        <button class="btn btn-sm btn-danger"><i class="fas fa-trash"></i></button>
+                    </td>
+                </tr>
+            `).join(''));
+        } else {
+            tbody.html('<tr><td colspan="7" class="text-center">No accounts found</td></tr>');
+        }
+    } catch (error) {
+        console.error('Error loading accounts:', error);
+        $('#accounts-table tbody').html('<tr><td colspan="7" class="text-center text-danger">Error loading data</td></tr>');
+    }
+}
+</script>
+{% endblock %}

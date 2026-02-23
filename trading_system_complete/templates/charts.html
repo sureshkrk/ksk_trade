@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Live Charts - Trading Pro{% endblock %}
+{% block page_title %}Live Charts{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <div class="row g-4">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-chart-candlestick"></i> Nifty 50 - Live</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="niftyLiveChart" height="400"></canvas>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-chart-candlestick"></i> Bank Nifty - Live</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="bankniftyLiveChart" height="400"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="/static/js/charts.js"></script>
+{% endblock %}
