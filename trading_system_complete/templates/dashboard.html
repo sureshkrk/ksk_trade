@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+﻿{% extends "base.html" %}
 
 {% block title %}Dashboard - Trading Pro{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
@@ -60,11 +60,14 @@
     <div class="row g-4 mb-4">
         <div class="col-12">
             <div class="card">
-                <div class="card-header">
-                    <h5><i class="fas fa-cogs"></i> Pipeline Control</h5>
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-cogs"></i> Pipeline Control</h5>
+                    <small class="text-muted">System Readiness: <strong id="trading-readiness">Checking...</strong></small>
                 </div>
                 <div class="card-body">
-                    <div class="row g-3">
+                    <!-- Row 1: Data Pipelines -->
+                    <h6 class="text-muted mb-2">DATA PIPELINES</h6>
+                    <div class="row g-3 mb-3">
                         <div class="col-md-3">
                             <div class="pipeline-control">
                                 <h6>Real-Time Data</h6>
@@ -78,23 +81,77 @@
                                 <span class="status-badge" id="status-realtime">Stopped</span>
                             </div>
                         </div>
-                        
+
                         <div class="col-md-3">
                             <div class="pipeline-control">
-                                <h6>Historical Data</h6>
+                                <h6>Historical Data (30 days)</h6>
                                 <button class="btn btn-primary btn-sm" onclick="startPipeline('historical')">
-                                    <i class="fas fa-download"></i> Run
+                                    <i class="fas fa-download"></i> Fetch 30 Sessions
                                 </button>
                                 <br>
                                 <span class="status-badge" id="status-historical">Ready</span>
+                                <br><small id="master-table-info" class="text-muted">Rows: checking...</small>
                             </div>
                         </div>
-                        
+
                         <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>NIFTY S/R Levels</h6>
+                                <button class="btn btn-info btn-sm" onclick="fetchNiftyLevels()">
+                                    <i class="fas fa-search"></i> Fetch Today's Levels
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-nifty">Ready</span>
+                                <br><small id="nifty-levels-info" class="text-muted">Checking...</small>
+                            </div>
+                        </div>
+
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Calculate Features</h6>
+                                <button class="btn btn-secondary btn-sm" onclick="calculateFeatures()">
+                                    <i class="fas fa-calculator"></i> Run Feature Calc
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-features">Ready</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <hr>
+
+                    <!-- Row 2: ML Pipeline -->
+                    <h6 class="text-muted mb-2">ML PIPELINE</h6>
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-4">
+                            <div class="pipeline-control">
+                                <h6>Train All Models</h6>
+                                <button class="btn btn-sm" id="btn-train-model" onclick="trainModel()"
+                                    style="background:#6f42c1;color:white;">
+                                    <i class="fas fa-brain"></i> Train All 5 Models (All Sessions)
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-training">Ready</span>
+                                <br><small id="model-accuracy-info" class="text-muted">Accuracy: N/A</small>
+                                <!-- Training progress bar (hidden until training starts) -->
+                                <div id="training-progress-wrap" style="display:none;margin-top:6px;">
+                                    <div class="progress" style="height:8px;">
+                                        <div id="training-progress-bar"
+                                            class="progress-bar progress-bar-striped progress-bar-animated bg-primary"
+                                            role="progressbar" style="width:0%"></div>
+                                    </div>
+                                    <small id="training-progress-msg" class="text-muted"></small>
+                                </div>
+                                <!-- Per-model results (hidden until training complete) -->
+                                <div id="training-results" style="display:none;margin-top:8px;font-size:11px;"></div>
+                            </div>
+                        </div>
+
+                        <div class="col-md-4">
                             <div class="pipeline-control">
                                 <h6>Paper Trading</h6>
                                 <button class="btn btn-info btn-sm" onclick="startPipeline('paper_trading')">
-                                    <i class="fas fa-play"></i> Start
+                                    <i class="fas fa-play"></i> Start Paper Trade
                                 </button>
                                 <button class="btn btn-danger btn-sm" onclick="stopPipeline('paper_trading')">
                                     <i class="fas fa-stop"></i> Stop
@@ -103,18 +160,73 @@
                                 <span class="status-badge" id="status-paper">Stopped</span>
                             </div>
                         </div>
-                        
-                        <div class="col-md-3">
+
+                        <div class="col-md-4">
                             <div class="pipeline-control">
                                 <h6>Live Trading</h6>
-                                <button class="btn btn-warning btn-sm" onclick="startPipeline('live_trading')">
-                                    <i class="fas fa-play"></i> Start
+                                <div class="mb-1">
+                                    <small>Min Confidence: </small>
+                                    <input type="number" id="confidence-threshold" value="80" min="50" max="99" style="width:60px;" class="form-control form-control-sm d-inline-block">
+                                    <small>%</small>
+                                </div>
+                                <button class="btn btn-warning btn-sm" onclick="startLiveTrading()">
+                                    <i class="fas fa-bolt"></i> Start Live
                                 </button>
                                 <button class="btn btn-danger btn-sm" onclick="stopPipeline('live_trading')">
                                     <i class="fas fa-stop"></i> Stop
                                 </button>
                                 <br>
                                 <span class="status-badge" id="status-live">Stopped</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <hr>
+
+                    <!-- Row 3: System Maintenance -->
+                    <h6 class="text-muted mb-2">SYSTEM</h6>
+                    <div class="row g-3">
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>System Health</h6>
+                                <button class="btn btn-outline-info btn-sm" onclick="checkSystemHealth()">
+                                    <i class="fas fa-heartbeat"></i> Check Health
+                                </button>
+                                <br>
+                                <span id="system-health-status" class="text-muted small">Not checked</span>
+                            </div>
+                        </div>
+
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Nightly Maintenance</h6>
+                                <button class="btn btn-outline-secondary btn-sm" onclick="runMaintenance()">
+                                    <i class="fas fa-tools"></i> Run Maintenance
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-maintenance">Ready</span>
+                            </div>
+                        </div>
+
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Master Table</h6>
+                                <button class="btn btn-outline-primary btn-sm" onclick="getMasterTableStats()">
+                                    <i class="fas fa-database"></i> Check Status
+                                </button>
+                                <br>
+                                <span id="master-table-status" class="text-muted small">Not checked</span>
+                            </div>
+                        </div>
+
+                        <div class="col-md-3">
+                            <div class="pipeline-control">
+                                <h6>Log Actuals</h6>
+                                <button class="btn btn-outline-success btn-sm" onclick="logNiftyActuals()">
+                                    <i class="fas fa-clipboard-check"></i> Log EOD Actuals
+                                </button>
+                                <br>
+                                <span class="status-badge" id="status-actuals">Ready</span>
                             </div>
                         </div>
                     </div>
@@ -206,9 +318,352 @@
             </div>
         </div>
     </div>
+    <!-- Corporate Events Row -->
+    <div class="row g-4 mt-2">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-calendar-alt"></i> Upcoming Corporate Events</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover table-sm" id="corporate-events-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Symbol</th>
+                                    <th>Event Type</th>
+                                    <th>Description</th>
+                                    <th>Dividend</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="5" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 </div>
 {% endblock %}
 
 {% block extra_js %}
 <script src="/static/js/dashboard.js"></script>
+<script>
+    // ================================================================
+    // Corporate Events Loader
+    // ================================================================
+    async function loadCorporateEvents() {
+        try {
+            const response = await fetch('/api/corporate-events');
+            const data = await response.json();
+            const tbody = document.querySelector('#corporate-events-table tbody');
+            if (data.status === 'success' && data.events && data.events.length > 0) {
+                tbody.innerHTML = data.events.slice(0, 10).map(event =>
+                    '<tr><td>' + new Date(event.event_date).toLocaleDateString('en-IN') + '</td>' +
+                    '<td><strong>' + event.symbol + '</strong></td>' +
+                    '<td><span class="badge bg-info">' + event.event_type + '</span></td>' +
+                    '<td>' + (event.description || '-') + '</td>' +
+                    '<td>' + (event.dividend_amount ? '&#8377;' + event.dividend_amount : '-') + '</td></tr>'
+                ).join('');
+            } else {
+                tbody.innerHTML = '<tr><td colspan="5" class="text-center">No upcoming events</td></tr>';
+            }
+        } catch (error) { console.error('Error loading corporate events:', error); }
+    }
+
+    // ================================================================
+    // NIFTY Levels
+    // ================================================================
+    async function fetchNiftyLevels() {
+        document.getElementById('status-nifty').textContent = 'Fetching...';
+        document.getElementById('status-nifty').className = 'status-badge badge bg-warning';
+        try {
+            const r = await fetch('/api/nifty/current-levels');
+            const d = await r.json();
+            const lvl = d.levels || d;
+            if (lvl.s1) {
+                document.getElementById('status-nifty').textContent = 'Fetched';
+                document.getElementById('status-nifty').className = 'status-badge badge bg-success';
+                document.getElementById('nifty-levels-info').textContent =
+                    'S1:' + lvl.s1 + ' S2:' + lvl.s2 + ' R1:' + lvl.r1 + ' R2:' + lvl.r2;
+            } else {
+                document.getElementById('status-nifty').textContent = 'No data today';
+                document.getElementById('status-nifty').className = 'status-badge badge bg-secondary';
+                document.getElementById('nifty-levels-info').textContent = 'Click to fetch';
+            }
+        } catch (e) {
+            document.getElementById('status-nifty').textContent = 'Error';
+            document.getElementById('status-nifty').className = 'status-badge badge bg-danger';
+        }
+    }
+
+    // ================================================================
+    // Feature Calculation
+    // ================================================================
+    async function calculateFeatures() {
+        document.getElementById('status-features').textContent = 'Calculating...';
+        document.getElementById('status-features').className = 'status-badge badge bg-warning';
+        try {
+            const r = await fetch('/api/features/calculate', { method: 'POST' });
+            const d = await r.json();
+            document.getElementById('status-features').textContent = d.status === 'started' ? 'Running...' : 'Done';
+            document.getElementById('status-features').className = 'status-badge badge bg-' + (d.status === 'started' ? 'info' : 'success');
+        } catch (e) {
+            document.getElementById('status-features').textContent = 'Error';
+            document.getElementById('status-features').className = 'status-badge badge bg-danger';
+        }
+    }
+
+    // ================================================================
+    // Model Training
+    // ================================================================
+    async function trainModel() {
+        const btn   = document.getElementById('btn-train-model');
+        const badge = document.getElementById('status-training');
+        const wrap  = document.getElementById('training-progress-wrap');
+        const bar   = document.getElementById('training-progress-bar');
+        const msg   = document.getElementById('training-progress-msg');
+        const res   = document.getElementById('training-results');
+
+        btn.disabled = true;
+        badge.textContent = 'Checking data…';
+        badge.className   = 'status-badge badge bg-warning';
+        wrap.style.display = 'none';
+        res.style.display  = 'none';
+        res.innerHTML      = '';
+
+        try {
+            const r = await fetch('/api/model/train', { method: 'POST' });
+            const d = await r.json();
+
+            if (d.status === 'insufficient_data') {
+                badge.textContent = 'Need more data (' + (d.session_count||0) + ' sessions)';
+                badge.className   = 'status-badge badge bg-secondary';
+                alert(
+                    'Not enough data to train.\n\n' +
+                    'Available sessions: ' + (d.session_count||0) + '\n' +
+                    'Needed: 10+ trading sessions\n\n' +
+                    'Step 1: Configure Zerodha API keys in .env\n' +
+                    'Step 2: Click "Fetch Historical Data"\n' +
+                    'Step 3: Click "Train All 5 Models"\n'
+                );
+                btn.disabled = false;
+                return;
+            }
+
+            if (d.status === 'started') {
+                badge.textContent = 'Training… (' + d.sessions_to_use + ' sessions, ' + d.total_rows + ' candles)';
+                badge.className   = 'status-badge badge bg-info';
+                wrap.style.display = 'block';
+                bar.style.width    = '5%';
+                msg.textContent    = 'Initialising…';
+                // Button stays disabled until training_complete / training_error arrives via WebSocket
+            }
+        } catch (e) {
+            badge.textContent = 'Error: ' + e.message;
+            badge.className   = 'status-badge badge bg-danger';
+            btn.disabled = false;
+        }
+    }
+
+    // ================================================================
+    // WebSocket training progress handler — called by the ws message router
+    // ================================================================
+    window.handleTrainingProgress = function handleTrainingProgress(d) {
+        const badge = document.getElementById('status-training');
+        const wrap  = document.getElementById('training-progress-wrap');
+        const bar   = document.getElementById('training-progress-bar');
+        const msg   = document.getElementById('training-progress-msg');
+        const res   = document.getElementById('training-results');
+        const btn   = document.getElementById('btn-train-model');
+
+        if (d.type === 'training_progress') {
+            wrap.style.display  = 'block';
+            bar.style.width     = (d.pct || 0) + '%';
+            msg.textContent     = d.message || '';
+            badge.textContent   = d.message || 'Training…';
+            badge.className     = 'status-badge badge bg-info';
+        }
+        else if (d.type === 'training_complete') {
+            wrap.style.display  = 'block';
+            bar.style.width     = '100%';
+            bar.classList.remove('progress-bar-animated');
+            bar.classList.add('bg-success');
+            msg.textContent     = 'Done!';
+            badge.textContent   = 'Done — best: ' + (d.best_model || '?').toUpperCase();
+            badge.className     = 'status-badge badge bg-success';
+            btn.disabled        = false;
+
+            // Build per-model result table
+            if (d.metrics) {
+                let html = '<table class="table table-sm table-bordered" style="font-size:10px;margin-top:4px;">'
+                    + '<thead><tr><th>Model</th><th>Acc</th><th>F1</th><th>Prec</th><th>Rec</th></tr></thead><tbody>';
+                for (const [name, m] of Object.entries(d.metrics)) {
+                    const isBest = name === d.best_model;
+                    html += `<tr ${isBest ? 'class="table-success fw-bold"' : ''}>
+                        <td>${name}</td>
+                        <td>${(m.test_accuracy*100).toFixed(1)}%</td>
+                        <td>${(m.f1*100).toFixed(1)}%</td>
+                        <td>${(m.precision*100).toFixed(1)}%</td>
+                        <td>${(m.recall*100).toFixed(1)}%</td>
+                    </tr>`;
+                }
+                html += '</tbody></table>';
+                html += `<small class="text-muted">Sessions: ${d.sessions_used} | Candles: ${d.rows_used}</small>`;
+                res.innerHTML     = html;
+                res.style.display = 'block';
+            }
+            document.getElementById('model-accuracy-info').textContent =
+                'Best: ' + (d.best_model || '?') + '  F1=' +
+                ((d.metrics && d.metrics[d.best_model] ? (d.metrics[d.best_model].f1*100).toFixed(1) : '?')) + '%';
+        }
+        else if (d.type === 'training_error') {
+            bar.classList.add('bg-danger');
+            bar.classList.remove('progress-bar-animated');
+            msg.textContent   = 'Error: ' + (d.message || 'unknown');
+            badge.textContent = 'Training failed';
+            badge.className   = 'status-badge badge bg-danger';
+            btn.disabled      = false;
+            console.error('Training error:', d.message);
+        }
+    }
+
+    // ================================================================
+    // Live Trading with Confidence Check
+    // ================================================================
+    async function startLiveTrading() {
+        const threshold = document.getElementById('confidence-threshold').value;
+        if (confirm('Start LIVE trading with ' + threshold + '% minimum confidence?\n\nWARNING: Real money at risk!\nEnsure Zerodha API keys are configured in .env')) {
+            try {
+                const r = await fetch('/api/pipeline/start/live_trading', { method: 'POST' });
+                const d = await r.json();
+                document.getElementById('status-live').textContent = d.status === 'success' ? 'Running' : 'Error';
+                document.getElementById('status-live').className = 'status-badge badge bg-' + (d.status === 'success' ? 'success' : 'danger');
+            } catch (e) { document.getElementById('status-live').textContent = 'Error'; }
+        }
+    }
+
+    // ================================================================
+    // System Health Check
+    // ================================================================
+    async function checkSystemHealth() {
+        document.getElementById('system-health-status').textContent = 'Checking...';
+        try {
+            const r = await fetch('/api/system/health');
+            const d = await r.json();
+            if (d.status === 'success') {
+                const c = d.checks;
+                const rd = d.trading_readiness;
+                const colMap = { READY: 'text-success', NEEDS_DATA: 'text-warning', NEEDS_TRAINING: 'text-info' };
+                document.getElementById('system-health-status').innerHTML =
+                    '<span class="' + (colMap[rd] || '') + '">' + rd + '</span>' +
+                    ' | Master rows: ' + c.master_table_rows +
+                    ' | Models: ' + c.active_models +
+                    ' | Latest: ' + c.latest_candle;
+                const rdEl = document.getElementById('trading-readiness');
+                if (rdEl) { rdEl.textContent = rd; rdEl.className = colMap[rd] || ''; }
+            }
+        } catch (e) { document.getElementById('system-health-status').textContent = 'Error checking'; }
+    }
+
+    // ================================================================
+    // Maintenance
+    // ================================================================
+    async function runMaintenance() {
+        document.getElementById('status-maintenance').textContent = 'Running...';
+        document.getElementById('status-maintenance').className = 'status-badge badge bg-warning';
+        try {
+            await fetch('/api/maintenance/run', { method: 'POST' });
+            document.getElementById('status-maintenance').textContent = 'Done';
+            document.getElementById('status-maintenance').className = 'status-badge badge bg-success';
+        } catch (e) {
+            document.getElementById('status-maintenance').textContent = 'Error';
+            document.getElementById('status-maintenance').className = 'status-badge badge bg-danger';
+        }
+    }
+
+    // ================================================================
+    // Master Table Stats
+    // ================================================================
+    async function getMasterTableStats() {
+        try {
+            const r = await fetch('/api/master-table/stats');
+            const d = await r.json();
+            const col = d.ready_for_training ? 'text-success' : 'text-warning';
+            const el = document.getElementById('master-table-status');
+            if (el) el.innerHTML = '<span class="' + col + '">' + d.total_rows + ' rows | ' + d.trading_days + ' days | ' + d.feature_completeness_pct + '% complete</span><br>' +
+                (d.ready_for_training ? 'READY TO TRAIN' : 'Needs data (set Zerodha keys first)');
+            const info = document.getElementById('master-table-info');
+            if (info) info.textContent = d.total_rows + ' rows (' + d.trading_days + ' days)';
+        } catch (e) { /* silent fail */ }
+    }
+
+    // ================================================================
+    // Log EOD Actuals for NIFTY
+    // ================================================================
+    async function logNiftyActuals() {
+        const open = prompt('NIFTY Open price today:');
+        if (!open) return;
+        const high = prompt('NIFTY High:');
+        const low = prompt('NIFTY Low:');
+        const close = prompt('NIFTY Close/Last:');
+        if (!close) return;
+        document.getElementById('status-actuals').textContent = 'Saving...';
+        try {
+            const r = await fetch('/api/nifty/log-actuals', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    date: new Date().toISOString().split('T')[0],
+                    open: parseFloat(open), high: parseFloat(high),
+                    low: parseFloat(low), close: parseFloat(close)
+                })
+            });
+            const d = await r.json();
+            document.getElementById('status-actuals').textContent = d.status === 'success' ? 'Saved!' : 'Error';
+            document.getElementById('status-actuals').className = 'status-badge badge bg-' + (d.status === 'success' ? 'success' : 'danger');
+        } catch (e) { document.getElementById('status-actuals').textContent = 'Error'; }
+    }
+
+    // ================================================================
+    // Model Accuracy Loader
+    // ================================================================
+    async function loadModelAccuracy() {
+        try {
+            const r = await fetch('/api/model/accuracy');
+            const d = await r.json();
+            const el = document.getElementById('model-accuracy-info');
+            if (el && d.accuracy_summary && d.accuracy_summary.length > 0) {
+                const a = d.accuracy_summary[0];
+                el.textContent = 'Accuracy: ' + (a.accuracy_pct || 'N/A') + '% | Conf: ' + parseFloat(a.avg_confidence || 0).toFixed(2);
+            } else if (el) {
+                el.textContent = 'No models trained yet';
+            }
+        } catch (e) { /* silent fail */ }
+    }
+
+    // ================================================================
+    // Page Init
+    // ================================================================
+    document.addEventListener('DOMContentLoaded', function() {
+        if (typeof loadStats === 'function') loadStats();
+        if (typeof loadRecentTrades === 'function') loadRecentTrades();
+        if (typeof loadOpenPositions === 'function') loadOpenPositions();
+        loadCorporateEvents();
+        loadModelAccuracy();
+        getMasterTableStats();
+        checkSystemHealth();
+        fetchNiftyLevels();
+
+        setInterval(function() { if (typeof loadStats === 'function') loadStats(); }, 30000);
+        setInterval(loadModelAccuracy, 120000);
+        setInterval(checkSystemHealth, 120000);
+    });
+</script>
 {% endblock %}

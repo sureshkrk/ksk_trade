@@ -6,10 +6,36 @@ window.addEventListener('DOMContentLoaded', function() {
     loadStats();
     loadRecentTrades();
     loadOpenPositions();
+    loadCorporateEvents();
     
     // Refresh every 10 seconds
     setInterval(loadStats, 10000);
 });
+
+async function loadCorporateEvents() {
+    try {
+        const response = await fetch('/api/corporate-events');
+        const data = await response.json();
+        
+        const tbody = document.querySelector('#corporate-events-table tbody');
+        if (data.status === 'success' && data.events && data.events.length > 0) {
+            tbody.innerHTML = data.events.slice(0, 10).map(event => `
+                <tr>
+                    <td>${new Date(event.event_date).toLocaleDateString('en-IN')} </td>
+                    <td><strong>${event.symbol} </strong></td>
+                    <td><span class="badge bg-info">${event.event_type} </span></td>
+                    <td>${event.description || '-'} </td>
+                    <td>${event.dividend_amount ? '₹' + event.dividend_amount : '-'} </td>
+                </tr>
+            `).join('');
+        } else {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center">No upcoming events</td></tr>';
+        }
+    } catch (error) {
+        console.error('Error loading corporate events:', error);
+        document.querySelector('#corporate-events-table tbody').innerHTML = '<tr><td colspan="5" class="text-center text-danger">Error loading data</td></tr>';
+    }
+}
 
 async function loadStats() {
     try {
@@ -113,5 +139,11 @@ window.updateDashboard = function(data) {
         if (stats.total_trades !== undefined) {
             document.getElementById('total-trades').textContent = stats.total_trades;
         }
+    }
+
+    // Route training events to the dashboard.html handler (defined in extra_js block)
+    const trainingTypes = ['training_progress', 'training_complete', 'training_error'];
+    if (trainingTypes.includes(data.type) && typeof window.handleTrainingProgress === 'function') {
+        window.handleTrainingProgress(data);
     }
 };

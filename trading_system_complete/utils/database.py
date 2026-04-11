@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
 from contextlib import contextmanager
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Generator
 import pandas as pd
 from loguru import logger
 import sys
@@ -80,15 +80,17 @@ class DatabaseManager:
             self.connection_pool.putconn(conn)
     
     @contextmanager
-    def get_session(self) -> Session:
-        """Get SQLAlchemy session"""
+    def get_session(self) -> Generator[Session, None, None]:
+        """
+        Provide a transactional scope around a series of operations.
+        This handles session creation, commit, rollback, and closing.
+        """
         session = self.Session()
         try:
             yield session
             session.commit()
-        except Exception as e:
+        except Exception:
             session.rollback()
-            logger.error(f"Session operation failed: {e}")
             raise
         finally:
             session.close()

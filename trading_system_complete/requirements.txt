@@ -44,3 +44,22 @@ tqdm==4.67.1
 retry==0.9.2
 tenacity==9.0.0
 requests==2.32.3
+yfinance>=0.2.40      # Auto-fetch SGX Nifty / global market data for pre_market_sentiment
+
+
+# Add to existing requirements.txt
+
+# Browser Automation
+selenium==4.16.0
+webdriver-manager==4.0.1
+undetected-chromedriver==3.5.4
+
+# Deep Learning (for LSTM)
+tensorflow==2.15.0
+keras==2.15.0
+
+# Additional ML
+catboost==1.2.2
+
+# Utilities
+python-dotenv==1.0.1

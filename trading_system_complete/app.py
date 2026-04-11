@@ -6,7 +6,7 @@ Run: python app.py
 Then open: http://localhost:8000
 """
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException, BackgroundTasks
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -14,7 +14,7 @@ import uvicorn
 from typing import List
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, time as dtime
 import sys
 import os
 
@@ -26,8 +26,53 @@ from utils.zerodha_client import zerodha_client
 from config.settings import config
 from loguru import logger
 
+# Import routers
+try:
+    from routers.nifty_endpoints import router as nifty_router
+except ImportError as e:
+    logger.warning(f"Could not import NIFTY router: {e}")
+    nifty_router = None
+
+try:
+    from routers.manual_data_router import router as manual_data_router
+except ImportError as e:
+    logger.warning(f"Could not import manual data router: {e}")
+    manual_data_router = None
+
+try:
+    from routers.trading_router import router as trading_router
+    from trading.realtime_engine import realtime_engine
+    from trading.signal_engine import signal_engine
+    from trading.paper_trading_engine import paper_engine
+except ImportError as e:
+    logger.warning(f"Could not import trading modules: {e}")
+    trading_router = realtime_engine = signal_engine = paper_engine = None
+
+try:
+    from routers.zerodha_router import router as zerodha_router
+except ImportError as e:
+    logger.warning(f"Could not import Zerodha router: {e}")
+    zerodha_router = None
+
 # Initialize FastAPI app
 app = FastAPI(title="Trading Dashboard", version="1.0.0")
+
+# Include routers
+if nifty_router:
+    app.include_router(nifty_router)
+    logger.info("NIFTY endpoints router included")
+
+if manual_data_router:
+    app.include_router(manual_data_router)
+    logger.info("Manual data router included")
+
+if trading_router:
+    app.include_router(trading_router)
+    logger.info("Trading router included")
+
+if zerodha_router:
+    app.include_router(zerodha_router)
+    logger.info("Zerodha router included")
 
 # Mount static files and templates
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -114,6 +159,22 @@ async def charts_page(request: Request):
         "title": "Live Charts"
     })
 
+@app.get("/manual-data", response_class=HTMLResponse)
+async def manual_data_page(request: Request):
+    """Market Intelligence & Manual Data entry page"""
+    return templates.TemplateResponse("manual_data.html", {
+        "request": request,
+        "title": "Market Intelligence"
+    })
+
+@app.get("/paper-trading", response_class=HTMLResponse)
+async def paper_trading_page(request: Request):
+    """Paper Trading Terminal page"""
+    return templates.TemplateResponse("paper_trading.html", {
+        "request": request,
+        "title": "Paper Trading Terminal"
+    })
+
 # ============================================================================
 # API ROUTES (Data)
 # ============================================================================
@@ -122,47 +183,47 @@ async def charts_page(request: Request):
 async def get_stats():
     """Get dashboard statistics"""
     try:
-        # Get today's stats
-        query = """
-            SELECT 
-                COUNT(*) as total_trades,
-                SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END) as winning_trades,
-                SUM(CASE WHEN pnl_points < 0 THEN 1 ELSE 0 END) as losing_trades,
-                COALESCE(SUM(pnl_points), 0) as total_pnl,
-                COALESCE(AVG(pnl_points), 0) as avg_pnl
-            FROM trade_execution_log
-            WHERE DATE(trade_time) = CURRENT_DATE
-        """
-        result = db.execute_query(query)
-        stats = result[0] if result else {}
-        
-        # Get open positions
-        query_open = """
-            SELECT COUNT(*) as open_positions
-            FROM trade_execution_log
-            WHERE trade_status = 'OPEN'
-        """
-        open_result = db.execute_query(query_open)
-        
-        # Get account balance
-        query_balance = """
-            SELECT margin_available, margin_used
-            FROM trading_account_master
-            ORDER BY account_id DESC
-            LIMIT 1
-        """
-        balance_result = db.execute_query(query_balance)
-        
+        from trading.paper_trading_engine import paper_engine
+
+        # ── Live stats straight from the in-memory paper engine ──────────
+        pe = paper_engine.status()
+        closed_today  = pe.get("closed_today", 0)   # int count
+        open_count    = pe.get("open_count", 0)
+        realized_pnl  = pe.get("realized_pnl", 0.0)
+        unrealized_pnl = pe.get("unrealized_pnl", 0.0)
+        total_pnl     = pe.get("total_pnl", 0.0)
+
+        # Win rate from today's closed positions list (accurate, rupee-based)
+        closed_list   = pe.get("open_positions", [])  # open_positions key holds open list
+        # Re-fetch today's trades for win/loss split
+        today_trades  = paper_engine.today_trades()
+        winning_trades = sum(1 for t in today_trades if t.get("pnl", 0) > 0)
+        losing_trades  = sum(1 for t in today_trades if t.get("pnl", 0) < 0)
+        total_closed   = len(today_trades)
+        win_rate = round((winning_trades / total_closed) * 100, 2) if total_closed else 0.0
+
+        # Account balance from DB (not time-sensitive)
+        balance_result = None
+        try:
+            balance_result = db.execute_query(
+                "SELECT margin_available FROM trading_account_master "
+                "ORDER BY account_id DESC LIMIT 1"
+            )
+        except Exception:
+            pass
+
         return {
-            "total_trades": int(stats.get('total_trades', 0)),
-            "winning_trades": int(stats.get('winning_trades', 0)),
-            "losing_trades": int(stats.get('losing_trades', 0)),
-            "win_rate": round((int(stats.get('winning_trades', 0)) / int(stats.get('total_trades', 1))) * 100, 2),
-            "total_pnl": float(stats.get('total_pnl', 0)),
-            "avg_pnl": float(stats.get('avg_pnl', 0)),
-            "open_positions": int(open_result[0]['open_positions']) if open_result else 0,
-            "margin_available": float(balance_result[0]['margin_available']) if balance_result else 0,
-            "margin_used": float(balance_result[0]['margin_used']) if balance_result else 0,
+            "total_trades":    total_closed,
+            "winning_trades":  winning_trades,
+            "losing_trades":   losing_trades,
+            "win_rate":        win_rate,
+            "total_pnl":       round(total_pnl, 2),
+            "realized_pnl":    round(realized_pnl, 2),
+            "unrealized_pnl":  round(unrealized_pnl, 2),
+            "avg_pnl":         round(realized_pnl / total_closed, 2) if total_closed else 0.0,
+            "open_positions":  open_count,
+            "margin_available": float(balance_result[0].get('margin_available') or 0) if balance_result else 0,
+            "margin_used": 0.0,
             "status": "success"
         }
     except Exception as e:
@@ -199,7 +260,34 @@ async def get_recent_trades():
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}
-
+@app.get("/api/corporate-events")
+async def get_corporate_events():
+    """Get upcoming corporate events"""
+    try:
+        query = """
+            SELECT 
+                event_id,
+                event_date,
+                symbol,
+                event_type,
+                description,
+                dividend_amount,
+                source,
+                created_at
+            FROM nifty_corporate_events
+            WHERE event_date >= CURRENT_DATE
+            ORDER BY event_date ASC, symbol ASC
+            LIMIT 100
+        """
+        events = db.execute_query(query)
+        
+        return {
+            "events": events,
+            "status": "success"
+        }
+    except Exception as e:
+        logger.error(f"Error fetching corporate events: {e}")
+        return {"status": "error", "message": str(e)}
 @app.get("/api/open-positions")
 async def get_open_positions():
     """Get current open positions"""
@@ -350,6 +438,436 @@ async def get_accounts():
         return {"status": "error", "message": str(e)}
 
 # ============================================================================
+# ML PIPELINE API
+# ============================================================================
+
+@app.post("/api/features/calculate")
+async def calculate_features():
+    """Calculate features for all rows in master_trading_feature_table"""
+    try:
+        asyncio.create_task(run_feature_calculation())
+        return {"status": "started", "message": "Feature calculation started in background"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@app.post("/api/model/train")
+async def train_model(sessions: int = 63):
+    """
+    Trigger training of ALL 5 models (XGBoost, LightGBM, RF, GradientBoost, Ensemble)
+    on the last `sessions` trading sessions from master_trading_feature_table.
+
+    Uses session-based (not calendar-based) query so the call always returns
+    the most recent available data regardless of when the DB was last refreshed.
+
+    Data-scientist window bounds: min=30, max=63 trading sessions.
+    """
+    try:
+        # Count distinct trading sessions actually in the DB
+        result = db.execute_query("""
+            SELECT
+                COUNT(DISTINCT DATE(candle_time)) AS session_count,
+                COUNT(*)                          AS total_rows,
+                MAX(DATE(candle_time))            AS latest_session
+            FROM master_trading_feature_table
+            WHERE close_price IS NOT NULL
+        """)
+        row = result[0] if result else {}
+        session_count  = int(row.get('session_count') or 0)
+        total_rows     = int(row.get('total_rows')     or 0)
+        latest_session = str(row.get('latest_session') or 'N/A')
+
+        if session_count < 10:
+            return {
+                "status":        "insufficient_data",
+                "message":       f"Need at least 10 trading sessions to train. Have {session_count}.",
+                "session_count": session_count,
+                "total_rows":    total_rows,
+            }
+
+        # Clamp to available data (never request more sessions than we have)
+        actual_sessions = min(session_count, max(sessions, 30))
+        asyncio.create_task(run_model_training(actual_sessions))
+        return {
+            "status":           "started",
+            "message":          f"Training all 5 models on {actual_sessions} sessions ({total_rows} candles)",
+            "sessions_to_use":  actual_sessions,
+            "sessions_in_db":   session_count,
+            "total_rows":       total_rows,
+            "latest_session":   latest_session,
+        }
+    except Exception as e:
+        logger.error(f"train_model endpoint error: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+# ─── Trade Analysis endpoints ───────────────────────────────────────────────
+
+@app.post("/api/trade/{trade_id}/analyze")
+async def analyze_trade(trade_id: int, background_tasks: BackgroundTasks):
+    """
+    Trigger LLM analysis for a specific closed trade.
+    Runs in the background so the response is immediate.
+    """
+    try:
+        # Verify the trade exists and is closed
+        rows = db.execute_query(
+            "SELECT trade_id, trade_status, analysis FROM trade_execution_log WHERE trade_id = %s",
+            (trade_id,)
+        )
+        if not rows:
+            return {"status": "error", "message": f"Trade {trade_id} not found"}
+
+        row = rows[0]
+        if row.get('trade_status') != 'CLOSED':
+            return {"status": "error", "message": f"Trade {trade_id} is not yet closed (status={row.get('trade_status')})"}
+
+        if row.get('analysis'):
+            return {"status": "already_done", "message": "Analysis already exists", "trade_id": trade_id}
+
+        # Run analysis in background thread (non-blocking for the event loop)
+        def _run():
+            from utils.trade_analyzer import trade_analyzer
+            trade_analyzer.analyze_trade(trade_id)
+
+        background_tasks.add_task(_run)
+        return {"status": "started", "trade_id": trade_id, "message": "Analysis started in background"}
+    except Exception as e:
+        logger.error(f"analyze_trade endpoint error: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/trade/{trade_id}/analysis")
+async def get_trade_analysis(trade_id: int):
+    """Fetch stored analysis for a trade."""
+    try:
+        rows = db.execute_query("""
+            SELECT trade_id, trade_direction, entry_price, exit_price,
+                   pnl_points, net_pnl, exit_reason, trade_status,
+                   analysis, analysis_generated_at, analysis_provider, sr_context
+            FROM trade_execution_log
+            WHERE trade_id = %s
+        """, (trade_id,))
+        if not rows:
+            return {"status": "error", "message": f"Trade {trade_id} not found"}
+        row = dict(rows[0])
+        row['analysis_generated_at'] = str(row.get('analysis_generated_at') or '')
+        return {"status": "success", "data": row}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/api/trades/analyze-pending")
+async def analyze_pending_trades(background_tasks: BackgroundTasks, limit: int = 10):
+    """
+    Batch: kick off analysis for all CLOSED trades that don't yet have analysis.
+    """
+    try:
+        rows = db.execute_query("""
+            SELECT COUNT(*) AS cnt FROM trade_execution_log
+            WHERE trade_status = 'CLOSED' AND analysis IS NULL AND exit_price IS NOT NULL
+        """)
+        pending = int(rows[0]['cnt']) if rows else 0
+
+        def _run():
+            from utils.trade_analyzer import trade_analyzer
+            trade_analyzer.analyze_all_pending(limit=limit)
+
+        background_tasks.add_task(_run)
+        return {
+            "status": "started",
+            "pending_trades": pending,
+            "will_process": min(pending, limit),
+            "message": f"Batch analysis started for up to {limit} trades",
+        }
+    except Exception as e:
+        logger.error(f"analyze_pending_trades error: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/trades/with-analysis")
+async def get_trades_with_analysis(limit: int = 20):
+    """Fetch recent closed trades including their analysis."""
+    try:
+        rows = db.execute_query("""
+            SELECT trade_id, trade_time, trade_direction, strategy_name,
+                   entry_price, exit_price, pnl_points, net_pnl,
+                   exit_reason, confidence_score, model_version, time_slot,
+                   analysis, analysis_provider, analysis_generated_at,
+                   analysis_confidence_score, sr_context
+            FROM trade_execution_log
+            WHERE trade_status = 'CLOSED'
+            ORDER BY trade_time DESC
+            LIMIT %s
+        """, (limit,))
+        # Serialise Decimal / datetime
+        result = []
+        for row in rows:
+            d = {}
+            for k, v in dict(row).items():
+                if hasattr(v, 'isoformat'):
+                    d[k] = v.isoformat()
+                elif hasattr(v, '__float__'):
+                    d[k] = float(v)
+                else:
+                    d[k] = v
+            result.append(d)
+        return {"status": "success", "trades": result, "count": len(result)}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/analysis/dashboard")
+async def get_analysis_dashboard():
+    """
+    Returns pre-computed analytics for the Analysis Dashboard tab.
+    Aggregates by: day-of-week, hour, model, strategy, and day x hour heatmap.
+    Also returns raw trade list (up to 500) for client-side filtering.
+    """
+    def _serialise(rows):
+        result = []
+        for row in (rows or []):
+            d = {}
+            for k, v in dict(row).items():
+                if hasattr(v, 'isoformat'):  d[k] = v.isoformat()
+                elif hasattr(v, '__float__'): d[k] = float(v)
+                else: d[k] = v
+            result.append(d)
+        return result
+
+    try:
+        base = """
+            FROM trade_execution_log
+            WHERE trade_status = 'CLOSED' AND exit_price IS NOT NULL
+              AND pnl_points IS NOT NULL
+        """
+
+        # Raw trades (all fields needed for client filtering)
+        raw = db.execute_query(f"""
+            SELECT trade_id, trade_time, trade_direction, strategy_name,
+                   entry_price, exit_price, pnl_points, net_pnl,
+                   exit_reason, confidence_score, model_version, time_slot,
+                   analysis_confidence_score
+            {base}
+            ORDER BY trade_time DESC LIMIT 500
+        """)
+
+        # By day-of-week
+        by_day = db.execute_query(f"""
+            SELECT EXTRACT(DOW FROM trade_time)::int                          AS dow,
+                   TO_CHAR(trade_time, 'Day')                                 AS day_label,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(SUM(pnl_points)::numeric, 2)                         AS total_pnl,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl,
+                   ROUND(STDDEV(pnl_points)::numeric, 2)                      AS stddev_pnl
+            {base}
+            GROUP BY dow, day_label ORDER BY dow
+        """)
+
+        # By hour
+        by_hour = db.execute_query(f"""
+            SELECT EXTRACT(HOUR FROM trade_time)::int                         AS hour,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(SUM(pnl_points)::numeric, 2)                         AS total_pnl,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl,
+                   ROUND(STDDEV(pnl_points)::numeric, 2)                      AS stddev_pnl
+            {base}
+            GROUP BY hour ORDER BY hour
+        """)
+
+        # By model
+        by_model = db.execute_query(f"""
+            SELECT COALESCE(model_version, 'Unknown')                         AS model,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(SUM(pnl_points)::numeric, 2)                         AS total_pnl,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl,
+                   ROUND(MAX(pnl_points)::numeric, 2)                         AS best_trade,
+                   ROUND(MIN(pnl_points)::numeric, 2)                         AS worst_trade,
+                   ROUND(STDDEV(pnl_points)::numeric, 2)                      AS stddev_pnl,
+                   ROUND(AVG(analysis_confidence_score)::numeric, 1)          AS avg_ai_score
+            {base}
+            GROUP BY model_version ORDER BY total_pnl DESC
+        """)
+
+        # By strategy
+        by_strategy = db.execute_query(f"""
+            SELECT COALESCE(strategy_name, 'Unknown')                         AS strategy,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(SUM(pnl_points)::numeric, 2)                         AS total_pnl,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl,
+                   ROUND(MAX(pnl_points)::numeric, 2)                         AS best_trade,
+                   ROUND(MIN(pnl_points)::numeric, 2)                         AS worst_trade,
+                   ROUND(STDDEV(pnl_points)::numeric, 2)                      AS stddev_pnl,
+                   ROUND(AVG(analysis_confidence_score)::numeric, 1)          AS avg_ai_score
+            {base}
+            GROUP BY strategy_name ORDER BY total_pnl DESC
+        """)
+
+        # Day x Hour heatmap
+        heatmap = db.execute_query(f"""
+            SELECT EXTRACT(DOW FROM trade_time)::int                          AS dow,
+                   EXTRACT(HOUR FROM trade_time)::int                         AS hour,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl
+            {base}
+            GROUP BY dow, hour ORDER BY dow, hour
+        """)
+
+        # Best combinations (strategy + model + day + hour)
+        combos = db.execute_query(f"""
+            SELECT COALESCE(strategy_name,'Unknown')                          AS strategy,
+                   COALESCE(model_version,'Unknown')                          AS model,
+                   EXTRACT(DOW FROM trade_time)::int                          AS dow,
+                   EXTRACT(HOUR FROM trade_time)::int                         AS hour,
+                   COUNT(*)                                                    AS total,
+                   SUM(CASE WHEN pnl_points > 0 THEN 1 ELSE 0 END)           AS wins,
+                   ROUND(SUM(pnl_points)::numeric, 2)                         AS total_pnl,
+                   ROUND(AVG(pnl_points)::numeric, 2)                         AS avg_pnl
+            {base}
+            GROUP BY strategy_name, model_version, dow, hour
+            HAVING COUNT(*) >= 2
+            ORDER BY total_pnl DESC LIMIT 25
+        """)
+
+        return {
+            "status":      "success",
+            "raw":         _serialise(raw),
+            "by_day":      _serialise(by_day),
+            "by_hour":     _serialise(by_hour),
+            "by_model":    _serialise(by_model),
+            "by_strategy": _serialise(by_strategy),
+            "heatmap":     _serialise(heatmap),
+            "combos":      _serialise(combos),
+        }
+    except Exception as e:
+        logger.error(f"analysis/dashboard error: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/model/accuracy")
+async def get_model_accuracy():
+    """Get model accuracy and latest predictions summary"""
+    try:
+        query = """
+            SELECT 
+                model_version,
+                COUNT(*) as total_predictions,
+                SUM(CASE WHEN trade_outcome = predicted_direction THEN 1 ELSE 0 END) as correct,
+                ROUND(100.0 * SUM(CASE WHEN trade_outcome = predicted_direction THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 2) as accuracy_pct,
+                AVG(confidence_score) as avg_confidence,
+                MAX(prediction_time) as last_prediction
+            FROM model_predictions_log
+            WHERE prediction_time >= CURRENT_DATE - INTERVAL '30 days'
+            GROUP BY model_version
+            ORDER BY last_prediction DESC
+            LIMIT 5
+        """
+        result = db.execute_query(query)
+
+        # Get latest model version
+        version_query = """
+            SELECT model_version, accuracy_score, training_date, is_active
+            FROM model_versioning_log
+            ORDER BY training_date DESC
+            LIMIT 3
+        """
+        versions = db.execute_query(version_query)
+
+        return {
+            "status": "success",
+            "accuracy_summary": result,
+            "model_versions": versions
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@app.get("/api/system/health")
+async def get_system_health():
+    """Get system health and data pipeline status"""
+    try:
+        checks = {}
+
+        # Check master table row count
+        r = db.execute_query("SELECT COUNT(*) as cnt FROM master_trading_feature_table")
+        checks['master_table_rows'] = int(r[0]['cnt']) if r else 0
+
+        # Check latest candle
+        r = db.execute_query("SELECT MAX(candle_time) as latest FROM nifty_3m_candle")
+        checks['latest_candle'] = str(r[0]['latest']) if r and r[0]['latest'] else 'No data'
+
+        # Check model versions
+        r = db.execute_query("SELECT COUNT(*) as cnt FROM model_versioning_log WHERE is_active = TRUE")
+        checks['active_models'] = int(r[0]['cnt']) if r else 0
+
+        # Check today's trades
+        r = db.execute_query("SELECT COUNT(*) as cnt FROM trade_execution_log WHERE DATE(trade_time) = CURRENT_DATE")
+        checks['todays_trades'] = int(r[0]['cnt']) if r else 0
+
+        # Check NIFTY predictions
+        r = db.execute_query("SELECT MAX(date) as latest FROM nifty_sr_predictions")
+        checks['latest_nifty_prediction'] = str(r[0]['latest']) if r and r[0]['latest'] else 'No data'
+
+        # Readiness score
+        has_data = checks['master_table_rows'] > 0
+        has_models = checks['active_models'] > 0
+        readiness = "READY" if has_data and has_models else ("NEEDS_DATA" if not has_data else "NEEDS_TRAINING")
+
+        return {
+            "status": "success",
+            "checks": checks,
+            "trading_readiness": readiness,
+            "pipeline_status": pipeline_status
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@app.post("/api/maintenance/run")
+async def run_maintenance():
+    """Run nightly maintenance tasks"""
+    try:
+        asyncio.create_task(run_maintenance_tasks())
+        return {"status": "started", "message": "Maintenance tasks started in background"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@app.get("/api/master-table/stats")
+async def get_master_table_stats():
+    """Get master_trading_feature_table population statistics"""
+    try:
+        query = """
+            SELECT
+                COUNT(*) as total_rows,
+                MIN(candle_time) as earliest_candle,
+                MAX(candle_time) as latest_candle,
+                COUNT(DISTINCT DATE(candle_time)) as trading_days,
+                SUM(CASE WHEN trade_outcome IS NOT NULL THEN 1 ELSE 0 END) as labeled_rows,
+                SUM(CASE WHEN nearest_support_level IS NOT NULL THEN 1 ELSE 0 END) as rows_with_sr,
+                ROUND(AVG(CASE WHEN rsi_14 IS NOT NULL THEN 1.0 ELSE 0 END) * 100, 1) as feature_completeness_pct
+            FROM master_trading_feature_table
+        """
+        result = db.execute_query(query)
+        stats = result[0] if result else {}
+
+        return {
+            "status": "success",
+            "total_rows": int(stats.get('total_rows') or 0),
+            "trading_days": int(stats.get('trading_days') or 0),
+            "labeled_rows": int(stats.get('labeled_rows') or 0),
+            "rows_with_sr_levels": int(stats.get('rows_with_sr') or 0),
+            "feature_completeness_pct": float(stats.get('feature_completeness_pct') or 0),
+            "earliest_candle": str(stats.get('earliest_candle') or 'No data'),
+            "latest_candle": str(stats.get('latest_candle') or 'No data'),
+            "target_rows": 30 * 75,  # 30 trading days x ~75 candles/day
+            "ready_for_training": int(stats.get('total_rows') or 0) >= 500
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+# ============================================================================
 # PIPELINE CONTROL API
 # ============================================================================
 
@@ -414,25 +932,57 @@ async def get_pipeline_status():
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket for real-time updates"""
+    """WebSocket for real-time updates (1-second tick)"""
     await manager.connect(websocket)
     try:
         while True:
-            # Send live updates every 5 seconds
-            await asyncio.sleep(5)
-            
-            # Get latest market data
-            market_data = await get_market_data()
-            stats = await get_stats()
-            
-            # Broadcast to all connected clients
+            await asyncio.sleep(1)
+
+            # Live NIFTY tick from RealtimeEngine
+            snap = realtime_engine.snapshot() if realtime_engine else {}
+            sig  = signal_engine.get_last()  if signal_engine  else None
+
+            # Feed paper engine every tick
+            paper_st = {"total_pnl": 0, "open_count": 0, "is_active": False,
+                        "capital": 0, "realized_pnl": 0, "unrealized_pnl": 0}
+            if paper_engine and snap.get("price", 0) > 0:
+                try:
+                    paper_engine.on_tick(snap["price"], sig)
+                    ps = paper_engine.status()
+                    paper_st.update({
+                        "total_pnl":      ps.get("total_pnl",      0),
+                        "realized_pnl":   ps.get("realized_pnl",   0),
+                        "unrealized_pnl": ps.get("unrealized_pnl", 0),
+                        "open_count":     ps.get("open_count",     0),
+                        "is_active":      ps.get("is_active",      False),
+                        "capital":        ps.get("capital",        0),
+                    })
+                except Exception as _pe:
+                    logger.debug(f"Paper engine tick error: {_pe}")
+
+            # Slower data — only refresh every ~5 ticks to avoid DB overload
+            if not hasattr(websocket_endpoint, '_slow_counter'):
+                websocket_endpoint._slow_counter = 0
+            websocket_endpoint._slow_counter += 1
+            if websocket_endpoint._slow_counter % 5 == 1:
+                market_data = await get_market_data()
+                stats = await get_stats()
+            else:
+                market_data = getattr(websocket_endpoint, '_last_mkt', {})
+                stats       = getattr(websocket_endpoint, '_last_stats', {})
+            websocket_endpoint._last_mkt   = market_data
+            websocket_endpoint._last_stats = stats
+
             await manager.broadcast({
-                "type": "update",
+                "type":        "tick",
+                "ticker":      snap,
+                "signal":      sig,
+                "paper":       paper_st,
                 "market_data": market_data,
-                "stats": stats,
-                "timestamp": datetime.now().isoformat()
+                "stats":       stats,
+                "timestamp":   datetime.now().isoformat()
             })
-            
+
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
@@ -461,6 +1011,137 @@ async def run_historical_pipeline():
     except Exception as e:
         logger.error(f"Historical pipeline error: {e}")
 
+async def run_feature_calculation():
+    """Run feature calculation in background"""
+    try:
+        from utils.master_feature_updater import MasterFeatureUpdater
+        updater = MasterFeatureUpdater()
+        updated = updater.update_records_with_new_features(batch_size=200)
+        logger.info(f"Feature calculation complete: {updated} rows updated")
+        await manager.broadcast({
+            "type": "feature_calc_complete",
+            "rows_updated": updated,
+            "timestamp": datetime.now().isoformat()
+        })
+    except Exception as e:
+        logger.error(f"Feature calculation error: {e}")
+
+async def run_model_training(sessions: int = 63):
+    """
+    Run all-model training in background and broadcast granular progress
+    via WebSocket so the dashboard can show a live progress bar.
+    """
+    import asyncio as _asyncio
+
+    # --- bridge: trainer progress_callback → WebSocket broadcast --------
+    # The trainer runs synchronously; we collect its progress events and
+    # schedule them on the event loop from the async context.
+    _loop = _asyncio.get_event_loop()
+
+    def _broadcast_sync(stage: str, message: str, pct: int):
+        """Fire-and-forget WebSocket broadcast from sync callback."""
+        try:
+            coro = manager.broadcast({
+                "type":    "training_progress",
+                "stage":   stage,
+                "message": message,
+                "pct":     pct,
+            })
+            _asyncio.run_coroutine_threadsafe(coro, _loop) if not _loop.is_running() \
+                else _loop.call_soon_threadsafe(_loop.create_task, coro)
+        except Exception:
+            pass
+
+    try:
+        await manager.broadcast({
+            "type": "training_progress", "stage": "starting",
+            "message": f"Initialising trainer for {sessions} sessions…", "pct": 2,
+        })
+
+        from models.multi_model_trainer import MultiModelTrainer
+        trainer = MultiModelTrainer(progress_callback=_broadcast_sync)
+
+        # ── blocking training — runs in thread so it doesn't block the event loop
+        def _train():
+            X, y = trainer.load_and_prepare_data(sessions=sessions)
+            best  = trainer.train_all_models(X, y)
+            saved = trainer.save_all_models()
+            return best, saved
+
+        best_name = await _asyncio.get_event_loop().run_in_executor(None, _train)
+
+        metrics = trainer.performance_metrics
+        await manager.broadcast({
+            "type":         "training_complete",
+            "sessions_used": trainer._sessions_used,
+            "rows_used":    trainer._rows_used,
+            "best_model":   best_name,
+            "metrics":      metrics,
+            "timestamp":    datetime.now().isoformat(),
+        })
+        logger.info(f"Model training complete — best={best_name}")
+
+    except Exception as e:
+        logger.error(f"Model training error: {e}")
+        await manager.broadcast({
+            "type":    "training_error",
+            "message": str(e),
+            "timestamp": datetime.now().isoformat(),
+        })
+
+async def run_maintenance_tasks():
+    """Run maintenance tasks in background"""
+    try:
+        from scripts.nightly_maintenance import run_maintenance
+        run_maintenance()
+        logger.info("Maintenance tasks complete")
+        await manager.broadcast({
+            "type": "maintenance_complete",
+            "timestamp": datetime.now().isoformat()
+        })
+    except Exception as e:
+        logger.error(f"Maintenance error: {e}")
+
+# ============================================================================
+# EOD ANALYSIS SCHEDULER  (auto-runs at 15:15 IST, no manual action needed)
+# ============================================================================
+
+async def run_eod_analysis_scheduler():
+    """
+    Background task: after 3:15 PM IST on any weekday, automatically
+    analyses all trades that still have no analysis or confidence score.
+    Runs silently in the event loop — zero manual intervention required.
+    """
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo('Asia/Kolkata')
+    _last_run_date = None
+
+    while True:
+        await asyncio.sleep(60)          # wake every minute
+        try:
+            now_ist = datetime.now(IST)
+            today   = now_ist.date()
+
+            # Only on Mon-Fri, after 15:15 IST, once per calendar day
+            if (
+                now_ist.weekday() < 5
+                and (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 15))
+                and _last_run_date != today
+            ):
+                _last_run_date = today
+                logger.info("EOD SCHEDULER: 15:15 IST reached — analysing pending trades…")
+
+                def _run_batch():
+                    from utils.trade_analyzer import trade_analyzer
+                    count = trade_analyzer.analyze_all_pending(limit=50)
+                    logger.info(f"EOD SCHEDULER: {count} trade(s) analysed for {today}")
+
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(None, _run_batch)
+        except Exception as exc:
+            logger.error(f"EOD analysis scheduler error: {exc}")
+
+
 # ============================================================================
 # STARTUP & SHUTDOWN
 # ============================================================================
@@ -471,6 +1152,12 @@ async def startup_event():
     logger.info("🚀 Trading Dashboard Starting...")
     logger.info(f"Dashboard URL: http://localhost:8000")
     logger.info(f"Trading Mode: {config.trading.mode}")
+    if realtime_engine:
+        realtime_engine.start()
+        logger.info("RealtimeEngine: live NIFTY feed started")
+    # Launch EOD trade-analysis scheduler (fires at 15:15 IST automatically)
+    asyncio.create_task(run_eod_analysis_scheduler())
+    logger.info("EOD analysis scheduler started (will fire at 15:15 IST on trading days)")
 
 @app.on_event("shutdown")
 async def shutdown_event():

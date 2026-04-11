@@ -1,40 +1,68 @@
-{% extends "base.html" %}
-{% block title %}Trade History - Trading Pro{% endblock %}
-{% block page_title %}Trade History{% endblock %}
+﻿{% extends "base.html" %}
+{% block title %}Trades & Analysis - Trading Pro{% endblock %}
+{% block page_title %}Trades &amp; Analysis{% endblock %}
 
 {% block content %}
 <div class="container-fluid">
+
+    <!-- ── Tab navigation ─────────────────────────────────────────── -->
+    <ul class="nav nav-tabs border-secondary mb-0" id="mainTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link active px-4" id="history-tab"
+                    data-bs-toggle="tab" data-bs-target="#tab-history"
+                    type="button" role="tab">
+                <i class="fas fa-history me-1"></i> Trade History
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link px-4" id="dashboard-tab"
+                    data-bs-toggle="tab" data-bs-target="#tab-dashboard"
+                    type="button" role="tab"
+                    onclick="if(!_dashLoaded)loadDashboard()">
+                <i class="fas fa-chart-pie me-1"></i> Analysis Dashboard
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content">
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <!-- TAB 1: Trade History                                        -->
+    <!-- ═══════════════════════════════════════════════════════════ -->
+    <div class="tab-pane fade show active" id="tab-history" role="tabpanel">
     <div class="row">
         <div class="col-12">
             <div class="card">
-                <div class="card-header d-flex justify-content-between">
-                    <h5><i class="fas fa-history"></i> All Trades</h5>
-                    <div>
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-history"></i> All Trades</h5>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-sm btn-outline-success" onclick="analyzeAllPending()" id="btn-analyze-all">
+                            <i class="fas fa-brain"></i> Analyse Pending
+                        </button>
                         <button class="btn btn-sm btn-primary"><i class="fas fa-download"></i> Export CSV</button>
-                        <button class="btn btn-sm btn-secondary"><i class="fas fa-filter"></i> Filter</button>
+                        <button class="btn btn-sm btn-secondary" onclick="loadTrades()"><i class="fas fa-sync"></i> Refresh</button>
                     </div>
                 </div>
-                <div class="card-body">
+                <div class="card-body p-0">
                     <div class="table-responsive">
-                        <table class="table table-hover" id="trades-table">
-                            <thead>
+                        <table class="table table-hover table-sm mb-0" id="trades-table">
+                            <thead class="table-dark">
                                 <tr>
                                     <th>ID</th>
+                                    <th>Date</th>
                                     <th>Time</th>
                                     <th>Strategy</th>
-                                    <th>Direction</th>
-                                    <th>Strike</th>
+                                    <th>Dir</th>
                                     <th>Entry</th>
                                     <th>Exit</th>
-                                    <th>Qty</th>
-                                    <th>P&L</th>
+                                    <th>Pts</th>
+                                    <th>Net ₹</th>
+                                    <th>Model</th>
                                     <th>Status</th>
+                                    <th>Analysis</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr>
-                                    <td colspan="10" class="text-center">Loading...</td>
-                                </tr>
+                                <tr><td colspan="12" class="text-center py-3">Loading…</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -42,5 +70,980 @@
             </div>
         </div>
     </div>
+
+    <!-- Analysis panel (shows below table when a row is clicked) -->
+    <div class="row mt-3" id="analysis-panel" style="display:none!important;">
+        <div class="col-12">
+            <div class="card border-info">
+                <div class="card-header d-flex justify-content-between align-items-center bg-dark">
+                    <span id="analysis-panel-title" class="fw-bold text-info">
+                        <i class="fas fa-microscope"></i> Trade Analysis
+                    </span>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="closeAnalysisPanel()">✕ Close</button>
+                </div>
+                <div class="card-body" id="analysis-panel-body" style="font-size:13px;">
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
+
+    </div><!-- /tab-history -->
+
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <!-- TAB 2: Analysis Dashboard                                               -->
+    <!-- ═══════════════════════════════════════════════════════════════════════ -->
+    <div class="tab-pane fade" id="tab-dashboard" role="tabpanel">
+
+        <!-- Filters ──────────────────────────────────────────────────────── -->
+        <div class="card border-0 bg-dark mb-3" style="border-bottom:1px solid #2d3748!important">
+            <div class="card-body py-2">
+                <div class="row g-2 align-items-end flex-wrap">
+                    <div class="col-auto">
+                        <label class="text-muted" style="font-size:10px">DAY</label>
+                        <select id="f-day" class="form-select form-select-sm" onchange="applyFilters()">
+                            <option value="">All Days</option>
+                            <option>Monday</option><option>Tuesday</option><option>Wednesday</option>
+                            <option>Thursday</option><option>Friday</option>
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="text-muted" style="font-size:10px">HOUR</label>
+                        <select id="f-hour" class="form-select form-select-sm" onchange="applyFilters()">
+                            <option value="">All Hours</option>
+                            <option value="9">09:xx</option><option value="10">10:xx</option>
+                            <option value="11">11:xx</option><option value="12">12:xx</option>
+                            <option value="13">13:xx</option><option value="14">14:xx</option>
+                            <option value="15">15:xx</option>
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="text-muted" style="font-size:10px">MODEL</label>
+                        <select id="f-model" class="form-select form-select-sm" onchange="applyFilters()">
+                            <option value="">All Models</option>
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="text-muted" style="font-size:10px">STRATEGY</label>
+                        <select id="f-strategy" class="form-select form-select-sm" onchange="applyFilters()">
+                            <option value="">All Strategies</option>
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <label class="text-muted" style="font-size:10px">DIRECTION</label>
+                        <select id="f-dir" class="form-select form-select-sm" onchange="applyFilters()">
+                            <option value="">All</option>
+                            <option>BUY</option><option>SELL</option>
+                        </select>
+                    </div>
+                    <div class="col-auto ms-auto d-flex gap-2">
+                        <button class="btn btn-sm btn-outline-secondary" onclick="resetDashFilters()"><i class="fas fa-times"></i> Reset</button>
+                        <button class="btn btn-sm btn-primary" onclick="loadDashboard()"><i class="fas fa-sync"></i> Refresh</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- KPI Cards ────────────────────────────────────────────────────── -->
+        <div class="row g-3 mb-3" id="kpi-row">
+            <div class="col-12 text-center text-muted py-4" id="kpi-loading">
+                <i class="fas fa-spinner fa-spin"></i> Loading dashboard…
+            </div>
+        </div>
+
+        <!-- Charts Row 1: Day + Hour ──────────────────────────────────────── -->
+        <div class="row g-3 mb-3">
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header py-2">
+                        <i class="fas fa-calendar-week text-info me-1"></i>
+                        <strong>Performance by Day of Week</strong>
+                    </div>
+                    <div class="card-body"><canvas id="chart-day" height="200"></canvas></div>
+                </div>
+            </div>
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header py-2">
+                        <i class="fas fa-clock text-warning me-1"></i>
+                        <strong>Performance by Hour</strong>
+                    </div>
+                    <div class="card-body"><canvas id="chart-hour" height="200"></canvas></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Heatmap ──────────────────────────────────────────────────────── -->
+        <div class="row g-3 mb-3">
+            <div class="col-12">
+                <div class="card">
+                    <div class="card-header py-2">
+                        <i class="fas fa-th text-success me-1"></i>
+                        <strong>Win-Rate Heatmap — Day × Hour</strong>
+                        <small class="text-muted ms-2">(green = profitable, red = loss, size = trade count)</small>
+                    </div>
+                    <div class="card-body" style="overflow-x:auto" id="heatmap-container">
+                        <div class="text-muted text-center">Loading…</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Leaderboards ─────────────────────────────────────────────────── -->
+        <div class="row g-3 mb-3">
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header py-2">
+                        <i class="fas fa-robot text-primary me-1"></i>
+                        <strong>Model Leaderboard</strong>
+                    </div>
+                    <div class="card-body p-0" id="model-leaderboard">
+                        <div class="text-muted text-center py-3">Loading…</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header py-2">
+                        <i class="fas fa-chess text-success me-1"></i>
+                        <strong>Strategy Leaderboard</strong>
+                    </div>
+                    <div class="card-body p-0" id="strategy-leaderboard">
+                        <div class="text-muted text-center py-3">Loading…</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Best Combinations + Recommendations ──────────────────────────── -->
+        <div class="row g-3 mb-3">
+            <div class="col-lg-8">
+                <div class="card">
+                    <div class="card-header py-2">
+                        <i class="fas fa-star text-warning me-1"></i>
+                        <strong>Best Combinations — Day + Hour + Model + Strategy</strong>
+                        <small class="text-muted ms-2">(≥2 trades required)</small>
+                    </div>
+                    <div class="card-body p-0" id="combinations-table">
+                        <div class="text-muted text-center py-3">Loading…</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-4">
+                <div class="card h-100" style="border-color:#20c997">
+                    <div class="card-header py-2" style="background:rgba(32,201,151,.12)">
+                        <i class="fas fa-lightbulb text-success me-1"></i>
+                        <strong class="text-success">Quant Recommendations</strong>
+                    </div>
+                    <div class="card-body" id="recommendations" style="font-size:13px">
+                        <div class="text-muted text-center py-3">Loading…</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div><!-- /tab-dashboard -->
+    </div><!-- /tab-content -->
+</div>
+
+{% block extra_js %}
+<style>
+    /* ── Trade History tab ─────────────────────────────────── */
+    #trades-table td { vertical-align: middle; font-size: 12px; }
+    .analysis-btn { font-size: 10px; white-space: nowrap; }
+    .analysis-preview { max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+                        font-size: 10px; color: #aaa; cursor: pointer; }
+    .sr-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 4px; font-size: 11px; }
+    .sr-cell { background: #1e2630; border-radius: 4px; padding: 4px 8px; }
+    pre.analysis-text { white-space: pre-wrap; word-break: break-word; background: #0d1117;
+                         padding: 12px; border-radius: 6px; font-size: 12px; }
+
+    /* ── Analysis Dashboard tab ────────────────────────────── */
+    #tab-dashboard .card { background: #0f1724; border-color: #1e2d3d; }
+    #tab-dashboard .card-header { background: #0a1120; border-color: #1e2d3d; font-size: 13px; }
+
+    /* KPI cards */
+    .kpi-card { border-radius: 10px; padding: 16px 18px; position: relative; overflow: hidden; }
+    .kpi-card .kpi-label { font-size: 10px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; opacity: .7; }
+    .kpi-card .kpi-value { font-size: 22px; font-weight: 700; line-height: 1.2; margin: 4px 0 2px; }
+    .kpi-card .kpi-sub   { font-size: 11px; opacity: .65; }
+    .kpi-card .kpi-icon  { position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+                           font-size: 36px; opacity: .12; }
+    .kpi-best { background: linear-gradient(135deg,#1a2e1a,#0d1f0d); border: 1px solid #1e6b30; }
+    .kpi-warn { background: linear-gradient(135deg,#2a2010,#1a1508); border: 1px solid #7a5c10; }
+    .kpi-info { background: linear-gradient(135deg,#0e1f35,#091523); border: 1px solid #1a4a7a; }
+    .kpi-neu  { background: linear-gradient(135deg,#1a1a2e,#10101e); border: 1px solid #3a3a6a; }
+
+    /* Score badge */
+    .score-pill { display: inline-flex; align-items: center; justify-content: center;
+                  width: 38px; height: 38px; border-radius: 50%; font-size: 12px; font-weight: 700; }
+    .score-high { background: rgba(32,201,151,.2); border: 2px solid #20c997; color: #20c997; }
+    .score-mid  { background: rgba(255,193,7,.2);  border: 2px solid #ffc107; color: #ffc107; }
+    .score-low  { background: rgba(220,53,69,.2);  border: 2px solid #dc3545; color: #dc3545; }
+
+    /* Heatmap */
+    .heatmap-wrap table { border-collapse: separate; border-spacing: 2px; font-size: 11px; }
+    .heatmap-wrap th { font-size: 10px; color: #6c7d90; padding: 3px 6px; text-align: center; }
+    .heatmap-cell { width: 52px; height: 36px; border-radius: 4px; text-align: center;
+                    vertical-align: middle; font-size: 10px; font-weight: 600;
+                    cursor: default; transition: transform .15s; }
+    .heatmap-cell:hover { transform: scale(1.08); z-index:1; position:relative; }
+    .heatmap-empty { background: #1a2030; color: #333; }
+
+    /* Leaderboard */
+    .lb-table { font-size: 12px; }
+    .lb-table th { font-size: 10px; color: #8899aa; font-weight: 600; letter-spacing: .5px; background: #0a1120; }
+    .lb-table td { vertical-align: middle; }
+    .lb-bar-wrap { background: #1a2535; border-radius: 3px; height: 6px; margin-top: 3px; }
+    .lb-bar { height: 6px; border-radius: 3px; }
+    .rank-1 { color: #ffd700; } .rank-2 { color: #c0c0c0; } .rank-3 { color: #cd7f32; }
+
+    /* Combinations table */
+    .combo-table { font-size: 11px; }
+    .combo-table th { font-size: 10px; color: #8899aa; background: #0a1120; font-weight: 600; }
+    .combo-day-badge { font-size: 9px; padding: 1px 6px; border-radius: 10px;
+                       background: rgba(13,110,253,.25); color: #6ea8fe; border: 1px solid #0d6efd44; }
+    .combo-hr-badge  { font-size: 9px; padding: 1px 6px; border-radius: 10px;
+                       background: rgba(255,193,7,.2);  color: #ffc107; border: 1px solid #ffc10744; }
+
+    /* Recommendations */
+    .rec-section { margin-bottom: 14px; }
+    .rec-section h6 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px; }
+    .rec-item { font-size: 12px; padding: 5px 0; border-bottom: 1px solid #1e2d3d; display:flex; gap:8px; }
+    .rec-item:last-child { border-bottom: 0; }
+    .rec-dot { font-size: 8px; margin-top: 4px; flex-shrink: 0; }
+
+    /* Nav tabs overrides */
+    #mainTabs .nav-link { color: #8899aa; border-color: transparent; border-bottom: 2px solid transparent; }
+    #mainTabs .nav-link.active { color: #e2eaf4; border-bottom: 2px solid #0d6efd; background: transparent; }
+    #mainTabs .nav-link:hover { color: #e2eaf4; }
+</style>
+
+<script>
+/* ══════════════════════════════════════════════════════════════════════
+   TRADE HISTORY TAB
+   ══════════════════════════════════════════════════════════════════════ */
+let _tradesCache = [];
+
+async function loadTrades() {
+    const tbody = document.querySelector('#trades-table tbody');
+    tbody.innerHTML = '<tr><td colspan="12" class="text-center py-3">Loading…</td></tr>';
+    try {
+        const res  = await fetch('/api/trades/with-analysis?limit=50');
+        const data = await res.json();
+        if (data.status !== 'success' || !data.trades || data.trades.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="12" class="text-center text-muted py-3">No closed trades found</td></tr>';
+            return;
+        }
+        _tradesCache = data.trades;
+        tbody.innerHTML = data.trades.map(t => buildRow(t)).join('');
+    } catch (err) {
+        tbody.innerHTML = '<tr><td colspan="12" class="text-center text-danger py-3">Error loading trades</td></tr>';
+        console.error(err);
+    }
+}
+
+function buildRow(t) {
+    const dt      = t.trade_time ? new Date(t.trade_time) : null;
+    const dateStr = dt ? dt.toLocaleDateString('en-IN', {day:'2-digit',month:'short'}) : '-';
+    const timeStr = dt ? dt.toLocaleTimeString('en-IN', {hour:'2-digit',minute:'2-digit'}) : '-';
+    const pts     = t.pnl_points != null ? parseFloat(t.pnl_points) : null;
+    const netPnl  = t.net_pnl    != null ? parseFloat(t.net_pnl)    : null;
+    const pnlCls  = pts == null ? '' : (pts >= 0 ? 'text-success fw-semibold' : 'text-danger fw-semibold');
+    const ptsStr  = pts == null ? '-' : (pts >= 0 ? '+'+pts.toFixed(1) : pts.toFixed(1));
+    const netStr  = netPnl == null ? '-' : (netPnl >= 0 ? '+₹'+netPnl.toFixed(0) : '-₹'+Math.abs(netPnl).toFixed(0));
+    const dirBadge = t.trade_direction === 'BUY'
+        ? '<span class="badge bg-success">BUY</span>'
+        : '<span class="badge bg-danger">SELL</span>';
+
+    let analysisCel = '';
+    if (t.analysis) {
+        const preview = t.analysis.replace(/\n/g,' ').substring(0, 80) + '…';
+        const prov    = t.analysis_provider ? `<span class="badge bg-secondary ms-1">${t.analysis_provider}</span>` : '';
+        const sc      = t.analysis_confidence_score != null ? parseFloat(t.analysis_confidence_score) : null;
+        const scBadge = sc != null
+            ? `<span class="badge ms-1 ${sc>=75?'bg-success':sc>=50?'bg-warning text-dark':'bg-danger'}" title="Analysis confidence">${sc.toFixed(0)}</span>`
+            : '';
+        analysisCel = `<div class="analysis-preview" onclick="showAnalysis(${t.trade_id})" title="Click to view full analysis">${preview}</div>${prov}${scBadge}`;
+    } else {
+        analysisCel = `<button class="btn btn-outline-primary analysis-btn" onclick="requestAnalysis(${t.trade_id}, this)"><i class="fas fa-brain"></i> Analyse</button>`;
+    }
+
+    return `<tr id="row-${t.trade_id}">
+        <td>${t.trade_id}</td><td>${dateStr}</td><td>${timeStr}</td>
+        <td>${t.strategy_name ?? '-'}</td><td>${dirBadge}</td>
+        <td>${t.entry_price != null ? parseFloat(t.entry_price).toFixed(0) : '-'}</td>
+        <td>${t.exit_price  != null ? parseFloat(t.exit_price).toFixed(0)  : '-'}</td>
+        <td class="${pnlCls}">${ptsStr}</td><td class="${pnlCls}">${netStr}</td>
+        <td><small>${t.model_version ?? '-'}</small></td>
+        <td><span class="badge ${t.trade_status==='OPEN'?'bg-warning text-dark':'bg-success'}">${t.trade_status}</span></td>
+        <td>${analysisCel}</td>
+    </tr>`;
+}
+
+async function requestAnalysis(tradeId, btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Analysing…';
+    try {
+        const r = await fetch(`/api/trade/${tradeId}/analyze`, {method:'POST'});
+        const d = await r.json();
+        if (d.status === 'started' || d.status === 'already_done') {
+            btn.innerHTML = '<i class="fas fa-clock"></i> Running…';
+            let tries = 0;
+            const poll = setInterval(async () => {
+                tries++;
+                const ar = await fetch(`/api/trade/${tradeId}/analysis`);
+                const ad = await ar.json();
+                if (ad.status === 'success' && ad.data && ad.data.analysis) {
+                    clearInterval(poll);
+                    _tradesCache = _tradesCache.map(t => t.trade_id === tradeId ? {...t, ...ad.data} : t);
+                    const row = document.getElementById(`row-${tradeId}`);
+                    if (row) row.outerHTML = buildRow(ad.data);
+                    showAnalysis(tradeId, ad.data);
+                } else if (tries > 22) {
+                    clearInterval(poll);
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fas fa-brain"></i> Analyse';
+                    alert('Analysis timed out. LLM may not be configured. Check .env for LLM keys.');
+                }
+            }, 8000);
+        } else {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-brain"></i> Analyse';
+            alert('Error: ' + (d.message || 'Unknown error'));
+        }
+    } catch(e) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-brain"></i> Analyse';
+        console.error(e);
+    }
+}
+
+function showAnalysis(tradeId, tradeData) {
+    const trade = tradeData || _tradesCache.find(t => t.trade_id === tradeId);
+    if (!trade || !trade.analysis) return;
+    const pts = trade.pnl_points != null ? parseFloat(trade.pnl_points) : 0;
+    const outcomeClass = pts >= 0 ? 'text-success' : 'text-danger';
+    const outcomeLabel = pts >= 0 ? '✅ PROFITABLE' : '❌ LOSS';
+    let srHtml = '';
+    if (trade.sr_context) {
+        const sr = typeof trade.sr_context === 'string' ? JSON.parse(trade.sr_context) : trade.sr_context;
+        const fmt = v => v != null ? parseFloat(v).toFixed(0) : '—';
+        srHtml = `<div class="mb-3"><strong class="text-warning">S/R Levels at Trade Time</strong>
+        <div class="sr-grid mt-1">
+            <div class="sr-cell text-danger">R3: ${fmt(sr.resistance_3)}</div>
+            <div class="sr-cell text-danger">R2: ${fmt(sr.resistance_2)}</div>
+            <div class="sr-cell text-danger">R1: ${fmt(sr.resistance_1)}</div>
+            <div class="sr-cell text-warning fw-bold">Pivot: ${fmt(sr.pivot_point)}</div>
+            <div class="sr-cell text-success">S1: ${fmt(sr.support_1)}</div>
+            <div class="sr-cell text-success">S2: ${fmt(sr.support_2)}</div>
+            <div class="sr-cell text-success">S3: ${fmt(sr.support_3)}</div>
+            ${sr.rsi_14    ? `<div class="sr-cell">RSI: ${parseFloat(sr.rsi_14).toFixed(1)}</div>` : ''}
+            ${sr.vix_index ? `<div class="sr-cell">VIX: ${parseFloat(sr.vix_index).toFixed(1)}</div>` : ''}
+            ${sr.pcr       ? `<div class="sr-cell">PCR: ${parseFloat(sr.pcr).toFixed(2)}</div>` : ''}
+            ${sr.adx_14    ? `<div class="sr-cell">ADX: ${parseFloat(sr.adx_14).toFixed(1)}</div>` : ''}
+            ${sr.atr_14    ? `<div class="sr-cell">ATR: ${parseFloat(sr.atr_14).toFixed(1)}</div>` : ''}
+        </div></div>`;
+    }
+    const provBadge = trade.analysis_provider ? `<span class="badge bg-info ms-2">${trade.analysis_provider}</span>` : '';
+    const sc2 = trade.analysis_confidence_score != null ? parseFloat(trade.analysis_confidence_score) : null;
+    const scPanel = sc2 != null
+        ? `<span class="badge ms-2 ${sc2>=75?'bg-success':sc2>=50?'bg-warning text-dark':'bg-danger'}" title="Quality score">${sc2.toFixed(0)}/100</span>` : '';
+    const genAt = trade.analysis_generated_at ? new Date(trade.analysis_generated_at).toLocaleString('en-IN') : '';
+    document.getElementById('analysis-panel-title').innerHTML =
+        `<i class="fas fa-microscope"></i> Trade #${tradeId} — <span class="${outcomeClass}">${outcomeLabel}</span>${provBadge}${scPanel}<small class="text-muted ms-3">${genAt}</small>`;
+    document.getElementById('analysis-panel-body').innerHTML = `${srHtml}
+        <div><strong class="text-warning">LLM Analysis</strong>
+        <pre class="analysis-text mt-2">${escHtml(trade.analysis)}</pre></div>`;
+    const panel = document.getElementById('analysis-panel');
+    panel.style.setProperty('display', 'block', 'important');
+    panel.scrollIntoView({behavior:'smooth'});
+}
+
+function closeAnalysisPanel() {
+    document.getElementById('analysis-panel').style.setProperty('display', 'none', 'important');
+}
+
+async function analyzeAllPending() {
+    const btn = document.getElementById('btn-analyze-all');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Starting…';
+    try {
+        const r = await fetch('/api/trades/analyze-pending?limit=10', {method:'POST'});
+        const d = await r.json();
+        btn.innerHTML = '<i class="fas fa-check"></i> Started (' + (d.pending_trades||0) + ' pending)';
+        setTimeout(() => { btn.disabled = false; btn.innerHTML = '<i class="fas fa-brain"></i> Analyse Pending'; loadTrades(); }, 15000);
+    } catch(e) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-brain"></i> Analyse Pending';
+    }
+}
+
+function escHtml(s) {
+    return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   ANALYSIS DASHBOARD TAB
+   ══════════════════════════════════════════════════════════════════════ */
+let _dashLoaded  = false;
+let _dashData    = null;          // raw server response
+let _chartDay    = null;
+let _chartHour   = null;
+const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const DAYS_FULL  = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const HOURS_NIFTY = [9,10,11,12,13,14,15];
+
+/* ── fetch + bootstrap ─────────────────────────────────────────────── */
+async function loadDashboard() {
+    _dashLoaded = true;
+    document.getElementById('kpi-row').innerHTML =
+        '<div class="col-12 text-center text-muted py-4"><i class="fas fa-spinner fa-spin me-2"></i>Loading dashboard…</div>';
+    try {
+        const res  = await fetch('/api/analysis/dashboard');
+        const data = await res.json();
+        if (data.status !== 'success') throw new Error(data.message);
+        _dashData = data;
+        _populateDropdowns(data.raw);
+        renderDashboard();
+    } catch (e) {
+        document.getElementById('kpi-row').innerHTML =
+            `<div class="col-12 text-danger p-3"><i class="fas fa-exclamation-triangle"></i> Error: ${e.message}</div>`;
+        console.error(e);
+    }
+}
+
+function _populateDropdowns(raw) {
+    const models     = [...new Set(raw.map(t => t.model_version).filter(Boolean))].sort();
+    const strategies = [...new Set(raw.map(t => t.strategy_name).filter(Boolean))].sort();
+    const mSel = document.getElementById('f-model');
+    const sSel = document.getElementById('f-strategy');
+    const keep = v => v.value === '';
+    [...mSel.options].filter(o => !keep(o)).forEach(o => o.remove());
+    [...sSel.options].filter(o => !keep(o)).forEach(o => o.remove());
+    models.forEach(m     => { const o=document.createElement('option'); o.textContent=m; mSel.appendChild(o); });
+    strategies.forEach(s => { const o=document.createElement('option'); o.textContent=s; sSel.appendChild(o); });
+}
+
+/* ── filtering + re-render ─────────────────────────────────────────── */
+function applyFilters() { renderDashboard(); }
+
+function resetDashFilters() {
+    ['f-day','f-hour','f-model','f-strategy','f-dir'].forEach(id => document.getElementById(id).value = '');
+    renderDashboard();
+}
+
+function _getFiltered() {
+    if (!_dashData) return [];
+    const fDay  = document.getElementById('f-day').value;
+    const fHour = document.getElementById('f-hour').value;
+    const fMod  = document.getElementById('f-model').value;
+    const fStr  = document.getElementById('f-strategy').value;
+    const fDir  = document.getElementById('f-dir').value;
+    return _dashData.raw.filter(t => {
+        if (t.pnl_points == null) return false;
+        const dt = new Date(t.trade_time);
+        if (fDay  && DAYS_FULL[dt.getDay()] !== fDay)  return false;
+        if (fHour && dt.getHours() !== parseInt(fHour)) return false;
+        if (fMod  && t.model_version !== fMod)          return false;
+        if (fStr  && t.strategy_name !== fStr)          return false;
+        if (fDir  && t.trade_direction !== fDir)        return false;
+        return true;
+    });
+}
+
+/* ── aggregate helpers ─────────────────────────────────────────────── */
+function _group(arr, keyFn) {
+    const map = {};
+    arr.forEach(t => {
+        const k   = keyFn(t);
+        const pnl = parseFloat(t.pnl_points) || 0;
+        if (!map[k]) map[k] = { key:k, total:0, wins:0, totalPnl:0, pnls:[], trades:[] };
+        map[k].total++;
+        if (pnl > 0) map[k].wins++;
+        map[k].totalPnl += pnl;
+        map[k].pnls.push(pnl);
+        map[k].trades.push(t);
+    });
+    Object.values(map).forEach(g => {
+        g.avgPnl    = g.total ? g.totalPnl / g.total : 0;
+        g.winRate   = g.total ? (g.wins / g.total) * 100 : 0;
+        g.stddev    = _std(g.pnls);
+        g.bestTrade = g.pnls.length ? Math.max(...g.pnls) : 0;
+        g.worstTrade= g.pnls.length ? Math.min(...g.pnls) : 0;
+        g.score     = _confScore(g);
+    });
+    return map;
+}
+
+function _std(arr) {
+    if (arr.length < 2) return 0;
+    const m = arr.reduce((a,b)=>a+b,0)/arr.length;
+    return Math.sqrt(arr.reduce((s,v)=>s+(v-m)**2,0)/(arr.length-1));
+}
+
+function _confScore(g) {
+    const wr  = g.winRate * 0.35;
+    const sr  = Math.min(g.total / 15, 1) * 100 * 0.25;
+    const pc  = Math.max(0, 100 - Math.min(g.stddev / Math.max(Math.abs(g.avgPnl), 5) * 50, 100)) * 0.25;
+    const ra  = g.avgPnl > 0 ? Math.min(g.avgPnl / 10, 1) * 100 * 0.15 : 0;
+    return Math.round(wr + sr + pc + ra);
+}
+
+function _scorePill(s) {
+    const cls = s >= 65 ? 'score-high' : s >= 40 ? 'score-mid' : 'score-low';
+    return `<span class="score-pill ${cls}">${s}</span>`;
+}
+
+function _pnlColor(v) {
+    return v > 0 ? 'text-success' : v < 0 ? 'text-danger' : 'text-muted';
+}
+
+/* ── master render ─────────────────────────────────────────────────── */
+function renderDashboard() {
+    if (!_dashData) return;
+    const filtered = _getFiltered();
+    const noFilter = (
+        !document.getElementById('f-day').value &&
+        !document.getElementById('f-hour').value &&
+        !document.getElementById('f-model').value &&
+        !document.getElementById('f-strategy').value &&
+        !document.getElementById('f-dir').value
+    );
+
+    // Use server pre-aggregates when no filter is active (faster, consistent)
+    const dayData      = noFilter ? _serverToGroups(_dashData.by_day, 'dow') : _group(filtered, t => new Date(t.trade_time).getDay());
+    const hourData     = noFilter ? _serverToGroups(_dashData.by_hour,'hour'): _group(filtered, t => new Date(t.trade_time).getHours());
+    const modelData    = noFilter ? _serverToGroups(_dashData.by_model,'model') : _group(filtered, t => t.model_version||'Unknown');
+    const stratData    = noFilter ? _serverToGroups(_dashData.by_strategy,'strategy') : _group(filtered, t => t.strategy_name||'Unknown');
+    const heatmapSrc   = noFilter ? _dashData.heatmap : null;
+    const combosSrc    = noFilter ? _dashData.combos  : null;
+    const rawForStats  = noFilter ? _dashData.raw     : filtered;
+
+    _renderKPIs(rawForStats, dayData, hourData, modelData, stratData);
+    _renderDayChart(dayData);
+    _renderHourChart(hourData);
+    _renderHeatmap(heatmapSrc, filtered, noFilter);
+    _renderLeaderboard('model-leaderboard',    modelData, 'Model');
+    _renderLeaderboard('strategy-leaderboard', stratData, 'Strategy');
+    _renderCombinations(combosSrc, filtered, noFilter);
+    _renderRecommendations(rawForStats, modelData, stratData, dayData, hourData);
+}
+
+/* Convert server aggregate rows to the same map format as _group() */
+function _serverToGroups(rows, keyField) {
+    const map = {};
+    (rows||[]).forEach(r => {
+        const k = String(r[keyField]||'');
+        map[k] = {
+            key:       k,
+            total:     r.total      || 0,
+            wins:      r.wins       || 0,
+            totalPnl:  parseFloat(r.total_pnl||0),
+            avgPnl:    parseFloat(r.avg_pnl  ||0),
+            stddev:    parseFloat(r.stddev_pnl||0),
+            bestTrade: parseFloat(r.best_trade||0),
+            worstTrade:parseFloat(r.worst_trade||0),
+            winRate:   r.total ? (r.wins/r.total)*100 : 0,
+            pnls:      [],
+            trades:    [],
+            score:     0,
+            label:     (r.day_label||r.model||r.strategy||''),
+        };
+        map[k].score = _confScore(map[k]);
+    });
+    return map;
+}
+
+/* ── KPI cards ─────────────────────────────────────────────────────── */
+function _renderKPIs(raw, dayMap, hourMap, modelMap, stratMap) {
+    const total = raw.length;
+    const wins  = raw.filter(t => parseFloat(t.pnl_points||0) > 0).length;
+    const totalPnl = raw.reduce((s,t) => s + parseFloat(t.pnl_points||0), 0);
+    const winRate   = total ? (wins/total*100).toFixed(1) : '—';
+
+    const bestDay    = _bestBy(dayMap,   'totalPnl');
+    const bestHour   = _bestBy(hourMap,  'totalPnl');
+    const bestModel  = _bestBy(modelMap, 'score');
+    const bestStrat  = _bestBy(stratMap, 'score');
+
+    const dayLabel  = bestDay   ? (DAYS_FULL[parseInt(bestDay.key)] || bestDay.label || bestDay.key) : '—';
+    const hourLabel = bestHour  ? `${String(bestHour.key).padStart(2,'0')}:00` : '—';
+    const modelLbl  = bestModel ? bestModel.key : '—';
+    const stratLbl  = bestStrat ? bestStrat.key : '—';
+
+    document.getElementById('kpi-row').innerHTML = `
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card kpi-info">
+            <div class="kpi-label">Total Trades</div>
+            <div class="kpi-value">${total}</div>
+            <div class="kpi-sub">Win Rate: <strong class="text-success">${winRate}%</strong></div>
+            <i class="fas fa-chart-bar kpi-icon"></i>
+        </div>
+    </div>
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card ${totalPnl>=0?'kpi-best':'kpi-warn'}">
+            <div class="kpi-label">Total PnL (pts)</div>
+            <div class="kpi-value ${_pnlColor(totalPnl)}">${totalPnl>=0?'+':''}${totalPnl.toFixed(1)}</div>
+            <div class="kpi-sub">Avg: ${total?(totalPnl/total).toFixed(1):0} pts/trade</div>
+            <i class="fas fa-rupee-sign kpi-icon"></i>
+        </div>
+    </div>
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card kpi-best">
+            <div class="kpi-label">Best Day</div>
+            <div class="kpi-value text-success" style="font-size:18px">${dayLabel}</div>
+            <div class="kpi-sub">${bestDay ? '+'+bestDay.totalPnl.toFixed(1)+' pts / '+bestDay.total+' trades' : 'Not enough data'}</div>
+            <i class="fas fa-calendar-check kpi-icon"></i>
+        </div>
+    </div>
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card kpi-warn">
+            <div class="kpi-label">Best Hour</div>
+            <div class="kpi-value text-warning" style="font-size:18px">${hourLabel}</div>
+            <div class="kpi-sub">${bestHour ? bestHour.winRate.toFixed(0)+'% win / '+bestHour.total+' trades' : 'Not enough data'}</div>
+            <i class="fas fa-clock kpi-icon"></i>
+        </div>
+    </div>
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card kpi-info">
+            <div class="kpi-label">Best Model</div>
+            <div class="kpi-value text-info" style="font-size:14px;word-break:break-all">${modelLbl}</div>
+            <div class="kpi-sub">${bestModel ? 'Score '+bestModel.score+' / '+bestModel.total+' trades' : 'Not enough data'}</div>
+            <i class="fas fa-robot kpi-icon"></i>
+        </div>
+    </div>
+    <div class="col-xl-2 col-lg-4 col-sm-6">
+        <div class="kpi-card kpi-neu">
+            <div class="kpi-label">Best Strategy</div>
+            <div class="kpi-value" style="font-size:13px;word-break:break-all">${stratLbl}</div>
+            <div class="kpi-sub">${bestStrat ? 'Score '+bestStrat.score+' / '+bestStrat.total+' trades' : 'Not enough data'}</div>
+            <i class="fas fa-chess kpi-icon"></i>
+        </div>
+    </div>`;
+}
+
+function _bestBy(map, field) {
+    const arr = Object.values(map);
+    if (!arr.length) return null;
+    return arr.reduce((best, g) => (g[field] > best[field] ? g : best), arr[0]);
+}
+
+/* ── Day Chart ─────────────────────────────────────────────────────── */
+function _renderDayChart(dayMap) {
+    const labels = [], pnlData = [], wrData = [];
+    [1,2,3,4,5].forEach(d => {
+        labels.push(DAYS_SHORT[d]);
+        const g = dayMap[String(d)];
+        pnlData.push(g ? parseFloat(g.totalPnl.toFixed(1)) : 0);
+        wrData.push(g  ? parseFloat(g.winRate.toFixed(1))   : 0);
+    });
+    if (_chartDay) _chartDay.destroy();
+    _chartDay = new Chart(document.getElementById('chart-day'), {
+        data: {
+            labels,
+            datasets: [
+                { type:'bar',  label:'Total PnL (pts)', data: pnlData, yAxisID:'y1',
+                  backgroundColor: pnlData.map(v => v>=0 ? 'rgba(32,201,151,.5)' : 'rgba(220,53,69,.5)'),
+                  borderColor:     pnlData.map(v => v>=0 ? '#20c997' : '#dc3545'),
+                  borderWidth: 1 },
+                { type:'line', label:'Win Rate %',       data: wrData,  yAxisID:'y2',
+                  borderColor:'#ffc107', backgroundColor:'rgba(255,193,7,.1)',
+                  pointBackgroundColor:'#ffc107', tension:.3, fill:true }
+            ]
+        },
+        options: {
+            responsive: true, interaction: { mode:'index', intersect:false },
+            plugins:{ legend:{ labels:{ color:'#aaa', font:{size:11} } } },
+            scales: {
+                y1: { position:'left',  ticks:{ color:'#20c997', font:{size:10} }, grid:{ color:'#1e2d3d' } },
+                y2: { position:'right', min:0, max:100, ticks:{ color:'#ffc107', font:{size:10}, callback:v=>v+'%' }, grid:{ display:false } },
+                x:  { ticks:{ color:'#aaa', font:{size:11} }, grid:{ color:'#1e2d3d' } }
+            }
+        }
+    });
+}
+
+/* ── Hour Chart ────────────────────────────────────────────────────── */
+function _renderHourChart(hourMap) {
+    const labels = [], pnlData = [], wrData = [];
+    HOURS_NIFTY.forEach(h => {
+        labels.push(`${String(h).padStart(2,'0')}:00`);
+        const g = hourMap[String(h)];
+        pnlData.push(g ? parseFloat(g.totalPnl.toFixed(1)) : 0);
+        wrData.push(g  ? parseFloat(g.winRate.toFixed(1))   : 0);
+    });
+    if (_chartHour) _chartHour.destroy();
+    _chartHour = new Chart(document.getElementById('chart-hour'), {
+        data: {
+            labels,
+            datasets: [
+                { type:'bar',  label:'Total PnL (pts)', data: pnlData, yAxisID:'y1',
+                  backgroundColor: pnlData.map(v => v>=0 ? 'rgba(13,110,253,.5)' : 'rgba(220,53,69,.5)'),
+                  borderColor:     pnlData.map(v => v>=0 ? '#0d6efd' : '#dc3545'),
+                  borderWidth: 1 },
+                { type:'line', label:'Win Rate %',       data: wrData,  yAxisID:'y2',
+                  borderColor:'#20c997', backgroundColor:'rgba(32,201,151,.1)',
+                  pointBackgroundColor:'#20c997', tension:.3, fill:true }
+            ]
+        },
+        options: {
+            responsive: true, interaction:{ mode:'index', intersect:false },
+            plugins:{ legend:{ labels:{ color:'#aaa', font:{size:11} } } },
+            scales: {
+                y1: { position:'left',  ticks:{ color:'#6ea8fe', font:{size:10} }, grid:{ color:'#1e2d3d' } },
+                y2: { position:'right', min:0, max:100, ticks:{ color:'#20c997', font:{size:10}, callback:v=>v+'%' }, grid:{ display:false } },
+                x:  { ticks:{ color:'#aaa', font:{size:10} }, grid:{ color:'#1e2d3d' } }
+            }
+        }
+    });
+}
+
+/* ── Heatmap ───────────────────────────────────────────────────────── */
+function _renderHeatmap(serverHeatmap, filtered, noFilter) {
+    // Build (dow, hour) → {wins, total, avgPnl}
+    const cells = {};
+    if (noFilter && serverHeatmap) {
+        serverHeatmap.forEach(r => {
+            cells[`${r.dow}-${r.hour}`] = { wins:r.wins, total:r.total, avgPnl:parseFloat(r.avg_pnl||0) };
+        });
+    } else {
+        filtered.forEach(t => {
+            const dt = new Date(t.trade_time);
+            const k  = `${dt.getDay()}-${dt.getHours()}`;
+            if (!cells[k]) cells[k] = { wins:0, total:0, avgPnl:0, pnls:[] };
+            const pnl = parseFloat(t.pnl_points||0);
+            cells[k].total++;
+            if (pnl > 0) cells[k].wins++;
+            cells[k].pnls.push(pnl);
+        });
+        Object.values(cells).forEach(c => { if (c.pnls) c.avgPnl = c.pnls.reduce((a,b)=>a+b,0)/(c.pnls.length||1); });
+    }
+
+    // Find max abs avgPnl for colour scaling
+    const vals = Object.values(cells).map(c => Math.abs(c.avgPnl)).filter(v=>v>0);
+    const maxAbs = vals.length ? Math.max(...vals) : 1;
+
+    function cellBg(avgPnl) {
+        const t = Math.min(Math.abs(avgPnl) / maxAbs, 1);
+        if (avgPnl > 0) return `rgba(32,201,151,${0.15 + t*0.65})`;
+        if (avgPnl < 0) return `rgba(220,53,69,${0.15 + t*0.65})`;
+        return '#1a2030';
+    }
+
+    const hours = HOURS_NIFTY;
+    let html = '<div class="heatmap-wrap"><table><thead><tr><th>Day \\ Hour</th>';
+    hours.forEach(h => html += `<th>${String(h).padStart(2,'0')}</th>`);
+    html += '</tr></thead><tbody>';
+
+    [1,2,3,4,5].forEach(d => {
+        html += `<tr><th style="color:#aaa;font-size:10px;padding:3px 8px">${DAYS_SHORT[d]}</th>`;
+        hours.forEach(h => {
+            const c = cells[`${d}-${h}`];
+            if (!c || !c.total) {
+                html += `<td class="heatmap-cell heatmap-empty">—</td>`;
+            } else {
+                const wr = (c.wins/c.total*100).toFixed(0);
+                const pnlStr = c.avgPnl >= 0 ? '+'+c.avgPnl.toFixed(0) : c.avgPnl.toFixed(0);
+                const titleTxt = `${DAYS_FULL[d]} ${h}:00 | ${c.total} trades | WR: ${wr}% | AvgPnL: ${pnlStr}`;
+                html += `<td class="heatmap-cell" style="background:${cellBg(c.avgPnl)};color:#e2eaf4" title="${titleTxt}">
+                    <div>${wr}%</div><div style="font-size:9px;opacity:.75">${pnlStr}</div>
+                </td>`;
+            }
+        });
+        html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+    document.getElementById('heatmap-container').innerHTML = html;
+}
+
+/* ── Leaderboard ───────────────────────────────────────────────────── */
+function _renderLeaderboard(containerId, map, labelHeader) {
+    const rows = Object.values(map).sort((a,b) => b.score - a.score);
+    if (!rows.length) {
+        document.getElementById(containerId).innerHTML = '<p class="text-muted text-center py-3 small">No data</p>';
+        return;
+    }
+    const maxPnl = Math.max(...rows.map(r => Math.abs(r.totalPnl)), 1);
+    let html = `<table class="table table-sm table-hover lb-table mb-0">
+        <thead><tr>
+            <th class="ps-3">#</th>
+            <th>${labelHeader}</th>
+            <th class="text-center">Trades</th>
+            <th class="text-center">Win%</th>
+            <th class="text-end">Total PnL</th>
+            <th class="text-end">Avg PnL</th>
+            <th class="text-center">Score</th>
+        </tr></thead><tbody>`;
+
+    rows.slice(0,8).forEach((g, i) => {
+        const rankCls = i===0?'rank-1':i===1?'rank-2':i===2?'rank-3':'text-muted';
+        const pnlFmt = g.totalPnl >= 0 ? `+${g.totalPnl.toFixed(1)}` : g.totalPnl.toFixed(1);
+        const avgFmt = g.avgPnl  >= 0  ? `+${g.avgPnl.toFixed(1)}`   : g.avgPnl.toFixed(1);
+        const barW   = (Math.abs(g.totalPnl)/maxPnl*100).toFixed(0);
+        const barClr = g.totalPnl >= 0 ? '#20c997' : '#dc3545';
+        html += `<tr>
+            <td class="ps-3 ${rankCls} fw-bold">${i+1}</td>
+            <td style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${g.key}">${g.key||'Unknown'}</td>
+            <td class="text-center">${g.total}</td>
+            <td class="text-center ${g.winRate>=55?'text-success':g.winRate>=40?'text-warning':'text-danger'}">${g.winRate.toFixed(0)}%</td>
+            <td class="text-end ${_pnlColor(g.totalPnl)} pe-2">
+                ${pnlFmt}
+                <div class="lb-bar-wrap mt-1"><div class="lb-bar" style="width:${barW}%;background:${barClr}"></div></div>
+            </td>
+            <td class="text-end ${_pnlColor(g.avgPnl)} pe-2">${avgFmt}</td>
+            <td class="text-center">${_scorePill(g.score)}</td>
+        </tr>`;
+    });
+    html += '</tbody></table>';
+    document.getElementById(containerId).innerHTML = html;
+}
+
+/* ── Combinations table ────────────────────────────────────────────── */
+function _renderCombinations(serverCombos, filtered, noFilter) {
+    let combos = [];
+
+    if (noFilter && serverCombos) {
+        combos = serverCombos.map(r => ({
+            strategy: r.strategy, model: r.model,
+            dow: parseInt(r.dow)||0, hour: parseInt(r.hour)||0,
+            total: r.total, wins: r.wins,
+            totalPnl: parseFloat(r.total_pnl||0),
+            avgPnl:   parseFloat(r.avg_pnl||0),
+            winRate:  r.total ? (r.wins/r.total*100) : 0,
+        }));
+    } else {
+        const map = {};
+        filtered.forEach(t => {
+            const dt = new Date(t.trade_time);
+            const k  = `${t.strategy_name}|||${t.model_version}|||${dt.getDay()}|||${dt.getHours()}`;
+            if (!map[k]) map[k] = { strategy:t.strategy_name, model:t.model_version,
+                dow:dt.getDay(), hour:dt.getHours(), total:0, wins:0, totalPnl:0, pnls:[] };
+            const pnl = parseFloat(t.pnl_points||0);
+            map[k].total++;
+            if (pnl > 0) map[k].wins++;
+            map[k].totalPnl += pnl;
+            map[k].pnls.push(pnl);
+        });
+        combos = Object.values(map)
+            .filter(g => g.total >= 2)
+            .map(g => ({ ...g, winRate: g.wins/g.total*100, avgPnl: g.totalPnl/g.total }))
+            .sort((a,b) => b.totalPnl - a.totalPnl)
+            .slice(0, 25);
+    }
+
+    if (!combos.length) {
+        document.getElementById('combinations-table').innerHTML =
+            '<p class="text-muted text-center py-3 small">Need ≥2 trades per combination to show results.</p>';
+        return;
+    }
+
+    let html = `<table class="table table-sm table-hover combo-table mb-0">
+        <thead><tr>
+            <th class="ps-3">#</th>
+            <th>Strategy</th>
+            <th>Model</th>
+            <th class="text-center">Day</th>
+            <th class="text-center">Hour</th>
+            <th class="text-center">N</th>
+            <th class="text-center">Win%</th>
+            <th class="text-end">Tot PnL</th>
+            <th class="text-end pe-3">Score</th>
+        </tr></thead><tbody>`;
+
+    combos.slice(0,15).forEach((c,i) => {
+        const g = { total:c.total, wins:c.wins, totalPnl:c.totalPnl, avgPnl:c.avgPnl,
+                    winRate:c.winRate, stddev:0, pnls:[] };
+        const sc = _confScore(g);
+        const pnlFmt = c.totalPnl >= 0 ? '+'+c.totalPnl.toFixed(1) : c.totalPnl.toFixed(1);
+        html += `<tr>
+            <td class="ps-3 text-muted small">${i+1}</td>
+            <td style="font-size:11px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.strategy||'—'}</td>
+            <td style="font-size:11px;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" class="text-info">${c.model||'—'}</td>
+            <td class="text-center"><span class="combo-day-badge">${DAYS_SHORT[c.dow]||'?'}</span></td>
+            <td class="text-center"><span class="combo-hr-badge">${String(c.hour).padStart(2,'0')}h</span></td>
+            <td class="text-center">${c.total}</td>
+            <td class="text-center ${c.winRate>=55?'text-success':c.winRate>=40?'text-warning':'text-danger'}">${c.winRate.toFixed(0)}%</td>
+            <td class="text-end ${_pnlColor(c.totalPnl)}">${pnlFmt}</td>
+            <td class="text-end pe-3">${_scorePill(sc)}</td>
+        </tr>`;
+    });
+    html += '</tbody></table>';
+    document.getElementById('combinations-table').innerHTML = html;
+}
+
+/* ── Recommendations panel ─────────────────────────────────────────── */
+function _renderRecommendations(raw, modelMap, stratMap, dayMap, hourMap) {
+    const totalTrades = raw.length;
+    if (!totalTrades) {
+        document.getElementById('recommendations').innerHTML =
+            '<p class="text-muted small">No trade data yet.</p>';
+        return;
+    }
+
+    const models  = Object.values(modelMap).sort((a,b)=>b.score-a.score);
+    const strats  = Object.values(stratMap).sort((a,b)=>b.score-a.score);
+    const days    = Object.values(dayMap).sort((a,b)=>b.totalPnl-a.totalPnl);
+    const hours   = Object.values(hourMap).sort((a,b)=>b.totalPnl-a.totalPnl);
+
+    const liveModel    = models[0];
+    const avoidModel   = [...models].sort((a,b)=>a.score-b.score)[0];
+    const liveStrat    = strats[0];
+    const avoidStrat   = [...strats].sort((a,b)=>a.score-b.score)[0];
+    const bestDay      = days[0];
+    const worstDay     = days[days.length-1];
+    const bestHour     = hours[0];
+    const worstHour    = hours[hours.length-1];
+
+    const verdictColor = (score) => score >= 65 ? 'text-success' : score >= 40 ? 'text-warning' : 'text-danger';
+    const recItem = (dot, color, text) =>
+        `<div class="rec-item"><span class="rec-dot" style="color:${dot}">●</span><span>${text}</span></div>`;
+
+    let html = '';
+
+    // LIVE recommendations
+    html += `<div class="rec-section">
+        <h6 class="text-success">✅ USE FOR LIVE TRADING</h6>`;
+    if (liveModel && liveModel.total >= 3)
+        html += recItem('#20c997','', `Model <strong class="${verdictColor(liveModel.score)}">${liveModel.key}</strong> — Score ${liveModel.score}, Win ${liveModel.winRate.toFixed(0)}% (${liveModel.total}T)`);
+    if (liveStrat && liveStrat.total >= 3)
+        html += recItem('#20c997','', `Strategy <strong class="${verdictColor(liveStrat.score)}">${liveStrat.key}</strong> — Score ${liveStrat.score}, AvgPnL ${liveStrat.avgPnl.toFixed(1)}`);
+    if (bestDay)
+        html += recItem('#20c997','', `Best day: <strong class="text-success">${DAYS_FULL[parseInt(bestDay.key)]||bestDay.label||bestDay.key}</strong> (${bestDay.totalPnl.toFixed(1)} pts total)`);
+    if (bestHour)
+        html += recItem('#20c997','', `Best hour: <strong class="text-success">${String(bestHour.key).padStart(2,'0')}:00</strong> (WR ${bestHour.winRate.toFixed(0)}%)`);
+    html += '</div>';
+
+    // AVOID
+    html += `<div class="rec-section">
+        <h6 class="text-danger">⛔ AVOID / REVIEW</h6>`;
+    if (avoidModel && avoidModel !== liveModel && avoidModel.score < 50)
+        html += recItem('#dc3545','', `Model <strong class="text-danger">${avoidModel.key}</strong> — Score ${avoidModel.score}, WR ${avoidModel.winRate.toFixed(0)}%`);
+    if (avoidStrat && avoidStrat !== liveStrat && avoidStrat.score < 50)
+        html += recItem('#dc3545','', `Strategy <strong class="text-danger">${avoidStrat.key}</strong> — AvgPnL ${avoidStrat.avgPnl.toFixed(1)}, Score ${avoidStrat.score}`);
+    if (worstDay && worstDay.totalPnl < 0)
+        html += recItem('#dc3545','', `Worst day: <strong class="text-danger">${DAYS_FULL[parseInt(worstDay.key)]||worstDay.label||worstDay.key}</strong> (${worstDay.totalPnl.toFixed(1)} pts)`);
+    if (worstHour && worstHour.totalPnl < 0)
+        html += recItem('#dc3545','', `Worst hour: <strong class="text-danger">${String(worstHour.key).padStart(2,'0')}:00</strong> (${worstHour.totalPnl.toFixed(1)} pts)`);
+    html += '</div>';
+
+    // Overall verdict
+    const overallWR = totalTrades ? (raw.filter(t=>parseFloat(t.pnl_points||0)>0).length/totalTrades*100) : 0;
+    const systemScore = Math.round(overallWR*0.5 + Math.min(totalTrades/20,1)*50*0.5);
+    html += `<div class="rec-section border-top pt-2 mt-1">
+        <h6 class="text-info">📊 OVERALL SYSTEM</h6>
+        ${recItem('#6ea8fe','', `${totalTrades} trades analysed — Win rate <strong>${overallWR.toFixed(1)}%</strong>`)}
+        ${recItem('#6ea8fe','', `System confidence score: ${_scorePill(systemScore)}`)}
+        ${overallWR >= 55 ? recItem('#20c997','','<strong class="text-success">System is profitable — scale with caution.</strong>') :
+          overallWR >= 45 ? recItem('#ffc107','','<strong class="text-warning">System is marginal — optimise entry filters.</strong>') :
+                            recItem('#dc3545','','<strong class="text-danger">System below threshold — do not live trade.</strong>')}
+    </div>`;
+
+    document.getElementById('recommendations').innerHTML = html;
+}
+
+/* ── init ──────────────────────────────────────────────────────────── */
+document.addEventListener('DOMContentLoaded', loadTrades);
+</script>
+{% endblock %}
 {% endblock %}

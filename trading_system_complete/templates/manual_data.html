@@ -1,0 +1,1376 @@
+{% extends "base.html" %}
+{% block title %}Market Intelligence — Trading Pro{% endblock %}
+{% block page_title %}Market Intelligence & Manual Data{% endblock %}
+
+{% block extra_css %}
+<style>
+/* ── Layout ─────────────────────────────────────────────── */
+.mi-grid { display: grid; grid-template-columns: 380px 1fr; gap: 20px; }
+@media(max-width:1200px){ .mi-grid { grid-template-columns: 1fr; } }
+
+/* ── Status Cards ───────────────────────────────────────── */
+.status-cards { display: flex; flex-direction: column; gap: 8px; }
+.status-card {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 14px; border-radius: 10px;
+    background: var(--card-bg, #1e1e2e);
+    border-left: 4px solid #444; cursor: pointer;
+    transition: background .2s;
+}
+.status-card:hover { background: #2a2a3e; }
+.status-card.red    { border-left-color: #ef4444; }
+.status-card.yellow { border-left-color: #f59e0b; }
+.status-card.green  { border-left-color: #10b981; }
+.status-dot {
+    width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+}
+.status-dot.red    { background: #ef4444; box-shadow: 0 0 6px #ef4444aa; }
+.status-dot.yellow { background: #f59e0b; box-shadow: 0 0 6px #f59e0baa; }
+.status-dot.green  { background: #10b981; box-shadow: 0 0 6px #10b981aa; }
+.status-card .sc-name  { font-weight: 600; font-size: .9rem; color: #e2e8f0; }
+.status-card .sc-msg   { font-size: .78rem; color: #94a3b8; margin-top: 1px; }
+.status-card .sc-badge {
+    margin-left: auto; font-size: .7rem; padding: 2px 8px;
+    border-radius: 99px; white-space: nowrap;
+    background: rgba(255,255,255,.08); color: #cbd5e1;
+}
+
+/* ── Quick Action Buttons ───────────────────────────────── */
+.qa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.qa-btn {
+    padding: 9px 12px; border-radius: 9px; border: none; cursor: pointer;
+    font-size: .82rem; font-weight: 600; display: flex; align-items: center;
+    gap: 6px; transition: opacity .2s, transform .1s;
+}
+.qa-btn:hover { opacity: .85; transform: translateY(-1px); }
+.qa-btn:active { transform: scale(.97); }
+.qa-btn.primary  { background: linear-gradient(135deg,#6366f1,#818cf8); color:#fff; }
+.qa-btn.success  { background: linear-gradient(135deg,#059669,#10b981); color:#fff; }
+.qa-btn.warning  { background: linear-gradient(135deg,#d97706,#f59e0b); color:#fff; }
+.qa-btn.info     { background: linear-gradient(135deg,#0284c7,#38bdf8); color:#fff; }
+.qa-btn.danger   { background: linear-gradient(135deg,#dc2626,#ef4444); color:#fff; }
+.qa-btn.neutral  { background: #334155; color: #e2e8f0; }
+.qa-btn:disabled { opacity: .4; cursor: not-allowed; }
+.qa-btn .spin { display:none; }
+.qa-btn.loading .spin { display:inline-block; animation: spin .6s linear infinite; }
+.qa-btn.loading .icon { display:none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Section Headers ────────────────────────────────────── */
+.section-hdr {
+    font-size: .7rem; font-weight: 700; letter-spacing: .08em;
+    color: #64748b; text-transform: uppercase; padding: 10px 0 4px;
+    border-bottom: 1px solid #1e293b; margin-bottom: 8px;
+}
+
+/* ── News Feed ──────────────────────────────────────────── */
+.news-item {
+    padding: 10px 14px; border-radius: 9px; margin-bottom: 7px;
+    background: #1e293b; border-left: 3px solid #334155;
+    transition: border-color .2s;
+}
+.news-item:hover { border-left-color: #6366f1; }
+.news-item.BULLISH { border-left-color: #10b981; }
+.news-item.BEARISH { border-left-color: #ef4444; }
+.news-item.NEUTRAL { border-left-color: #64748b; }
+.news-title  { font-size: .85rem; color: #e2e8f0; font-weight: 500; line-height: 1.4; }
+.news-meta   { font-size: .72rem; color: #64748b; margin-top: 4px; }
+.news-badge  {
+    font-size: .65rem; padding: 1px 7px; border-radius: 99px;
+    display: inline-block; margin-left: 6px;
+}
+.badge-BULLISH  { background: #064e3b; color: #6ee7b7; }
+.badge-BEARISH  { background: #450a0a; color: #fca5a5; }
+.badge-NEUTRAL  { background: #1e293b; color: #94a3b8; }
+
+/* ── Event Calendar ─────────────────────────────────────── */
+.ev-item {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 8px 12px; border-radius: 8px; margin-bottom: 6px;
+    background: #1e293b;
+}
+.ev-date {
+    min-width: 52px; text-align: center;
+    background: #0f172a; border-radius: 7px; padding: 4px 6px;
+}
+.ev-date .ev-day  { font-size: 1.1rem; font-weight: 700; color: #e2e8f0; line-height:1; }
+.ev-date .ev-mon  { font-size: .65rem; color: #64748b; text-transform: uppercase; }
+.ev-info  { flex: 1; }
+.ev-title { font-size: .84rem; color: #e2e8f0; font-weight: 500; }
+.ev-cat   { font-size: .7rem; color: #64748b; }
+.ev-sev   {
+    font-size: .65rem; padding: 2px 8px; border-radius: 99px;
+    margin-left: auto; align-self: center; white-space: nowrap;
+}
+.sev-CRITICAL { background:#450a0a; color:#fca5a5; }
+.sev-HIGH     { background:#431407; color:#fdba74; }
+.sev-MEDIUM   { background:#1e3a1e; color:#86efac; }
+.sev-LOW      { background:#1e293b; color:#94a3b8; }
+.sev-HOLIDAY  { background:#1e1b4b; color:#a5b4fc; }
+.sev-WEEKLY   { background:#0c1a2e; color:#7dd3fc; }
+.sev-MONTHLY  { background:#2d1b4e; color:#c4b5fd; }
+
+/* ── Tabs ────────────────────────────────────────────────── */
+.mi-tabs .nav-link {
+    color: #94a3b8; font-size: .82rem; padding: 6px 14px;
+    border-radius: 8px 8px 0 0; border: none; background: none;
+}
+.mi-tabs .nav-link.active {
+    background: #1e293b; color: #e2e8f0; font-weight: 600;
+}
+.mi-tab-content { background: #1e293b; border-radius: 0 10px 10px 10px; padding: 18px; }
+
+/* ── Forms ───────────────────────────────────────────────── */
+.form-label { font-size: .8rem; color: #94a3b8; margin-bottom: 3px; }
+.form-control, .form-select {
+    background: #0f172a; border: 1px solid #334155; color: #e2e8f0;
+    font-size: .85rem; border-radius: 7px;
+}
+.form-control:focus, .form-select:focus {
+    background: #0f172a; border-color: #6366f1; color: #e2e8f0;
+    box-shadow: 0 0 0 2px rgba(99,102,241,.25);
+}
+.form-control::placeholder { color: #475569; }
+
+/* ── Toast ───────────────────────────────────────────────── */
+#mi-toast-stack {
+    position: fixed; bottom: 24px; right: 24px;
+    display: flex; flex-direction: column; gap: 8px; z-index: 9999;
+}
+.mi-toast {
+    background: #1e293b; border-radius: 10px; padding: 12px 18px;
+    min-width: 260px; max-width: 380px; font-size: .85rem;
+    display: flex; align-items: center; gap: 10px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.4);
+    animation: slideIn .3s ease;
+}
+.mi-toast.success { border-left: 4px solid #10b981; }
+.mi-toast.error   { border-left: 4px solid #ef4444; }
+.mi-toast.info    { border-left: 4px solid #6366f1; }
+@keyframes slideIn { from{ transform:translateX(40px); opacity:0; } to{ transform:none; opacity:1; } }
+
+/* ── Popup / Modal ──────────────────────────────────────── */
+.mi-modal-overlay {
+    display:none; position:fixed; inset:0;
+    background:rgba(0,0,0,.6); z-index:1050;
+    align-items:center; justify-content:center;
+}
+.mi-modal-overlay.open { display:flex; }
+.mi-modal-box {
+    background:#1e293b; border-radius:14px; padding:28px;
+    width:min(560px,95vw); max-height:90vh; overflow-y:auto;
+    box-shadow:0 20px 60px rgba(0,0,0,.6);
+    animation: popIn .25s ease;
+}
+@keyframes popIn { from{ transform:scale(.92); opacity:0; } to{ transform:scale(1); opacity:1; } }
+.mi-modal-title {
+    font-size:1.05rem; font-weight:700; color:#e2e8f0;
+    margin-bottom:18px; padding-bottom:10px;
+    border-bottom:1px solid #334155;
+    display:flex; align-items:center; gap:8px;
+}
+.mi-modal-title .icon { font-size:1.2rem; }
+
+/* ── FII/DII Summary Strip ───────────────────────────────── */
+.fii-strip {
+    display:grid; grid-template-columns:repeat(4,1fr); gap:8px;
+    background:#0f172a; border-radius:10px; padding:12px; margin-bottom:12px;
+}
+.fii-cell { text-align:center; }
+.fii-cell .val { font-size:1rem; font-weight:700; }
+.fii-cell .lbl { font-size:.68rem; color:#64748b; }
+.fii-cell.positive .val { color:#10b981; }
+.fii-cell.negative .val { color:#ef4444; }
+.fii-cell.neutral  .val { color:#94a3b8; }
+
+/* ── Pulsing dot for live ────────────────────────────────── */
+.live-dot {
+    display:inline-block; width:7px; height:7px; border-radius:50%;
+    background:#10b981; margin-right:5px;
+    animation: pulse 1.5s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100%{opacity:1; transform:scale(1);} 50%{opacity:.4; transform:scale(.8);} }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+
+<!-- ── Top Action Bar ─────────────────────────────────────────────── -->
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div class="d-flex gap-2 flex-wrap">
+        <button class="qa-btn primary" onclick="runAutoFillDaily()" id="btn-auto-fill">
+            <span class="icon"><i class="fas fa-magic"></i></span>
+            <span class="spin">⟳</span> Auto-Fill Today
+        </button>
+        <button class="qa-btn success" onclick="runAutoFillEvents()" id="btn-corp-fetch">
+            <span class="icon"><i class="fas fa-calendar-alt"></i></span>
+            <span class="spin">⟳</span> Fetch Corporate Events
+        </button>
+        <button class="qa-btn info" onclick="refreshNews()" id="btn-news">
+            <span class="icon"><i class="fas fa-newspaper"></i></span>
+            <span class="spin">⟳</span> Refresh News
+        </button>
+    </div>
+    <small class="text-muted">
+        <span class="live-dot"></span>
+        Last refreshed: <span id="last-refresh">—</span>
+    </small>
+</div>
+
+<!-- ── Main Grid ─────────────────────────────────────────────────── -->
+<div class="mi-grid">
+
+    <!-- LEFT: Status Panel + Quick Actions ──────────────────────── -->
+    <div>
+        <!-- Status Cards -->
+        <div class="card mb-3">
+            <div class="card-header" style="padding:12px 16px;">
+                <h6 class="mb-0"><i class="fas fa-heartbeat text-danger"></i> Table Health Monitor</h6>
+            </div>
+            <div class="card-body p-2" id="status-cards-container">
+                <!-- Filled by JS -->
+                <div class="text-center text-muted py-3" style="font-size:.85rem;">
+                    <i class="fas fa-spinner fa-spin"></i> Checking tables...
+                </div>
+            </div>
+        </div>
+
+        <!-- Quick Actions -->
+        <div class="card">
+            <div class="card-header" style="padding:12px 16px;">
+                <h6 class="mb-0"><i class="fas fa-bolt text-warning"></i> Quick Actions</h6>
+            </div>
+            <div class="card-body pb-3">
+                <p class="section-hdr">DAILY (Fill every morning)</p>
+                <div class="qa-grid">
+                    <button class="qa-btn success" onclick="openModal('premarket')">
+                        <i class="fas fa-sun"></i> Pre-Market Form
+                    </button>
+                    <button class="qa-btn warning" onclick="openModal('fiidii')">
+                        <i class="fas fa-exchange-alt"></i> FII / DII Entry
+                    </button>
+                </div>
+
+                <p class="section-hdr mt-3">EVENTS (Add when announced)</p>
+                <div class="qa-grid">
+                    <button class="qa-btn info" onclick="openModal('corporate')">
+                        <i class="fas fa-building"></i> Corp Event
+                    </button>
+                    <button class="qa-btn neutral" onclick="openModal('macro')">
+                        <i class="fas fa-landmark"></i> Macro Event
+                    </button>
+                    <button class="qa-btn neutral" onclick="openModal('global')">
+                        <i class="fas fa-globe"></i> Global Event
+                    </button>
+                    <button class="qa-btn neutral" onclick="openModal('capital')">
+                        <i class="fas fa-rupee-sign"></i> Fund Flow
+                    </button>
+                </div>
+
+                <p class="section-hdr mt-3">SETTINGS (One-time setup)</p>
+                <div class="qa-grid">
+                    <button class="qa-btn primary" onclick="openModal('user')">
+                        <i class="fas fa-user-cog"></i> My Profile
+                    </button>
+                    <button class="qa-btn danger" onclick="openModal('risk')">
+                        <i class="fas fa-shield-alt"></i> Risk Rules
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- RIGHT: Tabs ─────────────────────────────────────────────── -->
+    <div>
+        <!-- Tab buttons -->
+        <ul class="nav mi-tabs mb-0" id="rightTabs">
+            <li class="nav-item">
+                <button class="nav-link active" onclick="switchTab('news',this)">
+                    <i class="fas fa-newspaper"></i> Live News
+                </button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link" onclick="switchTab('events',this)">
+                    <i class="fas fa-calendar-week"></i> Event Calendar
+                </button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link" onclick="switchTab('premarket-hist',this)">
+                    <i class="fas fa-sun"></i> Pre-Market History
+                </button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link" onclick="switchTab('fiidii-hist',this)">
+                    <i class="fas fa-chart-bar"></i> FII/DII History
+                </button>
+            </li>
+        </ul>
+        <div class="mi-tab-content">
+
+            <!-- NEWS TAB -->
+            <div id="tab-news">
+                <div class="d-flex justify-content-between mb-2">
+                    <small class="text-muted">NIFTY market headlines · auto-refreshed every 5 min</small>
+                    <small class="text-muted" id="news-count"></small>
+                </div>
+                <div id="news-feed-container">
+                    <div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Loading news...</div>
+                </div>
+            </div>
+
+            <!-- EVENTS TAB -->
+            <div id="tab-events" style="display:none">
+                <div class="d-flex justify-content-between mb-2">
+                    <small class="text-muted">Next 14 days — from your DB tables</small>
+                    <div class="d-flex gap-1">
+                        <span style="font-size:.7rem;padding:2px 7px;background:#064e3b;color:#6ee7b7;border-radius:99px;">CALENDAR</span>
+                        <span style="font-size:.7rem;padding:2px 7px;background:#1e3a8a;color:#93c5fd;border-radius:99px;">MACRO</span>
+                        <span style="font-size:.7rem;padding:2px 7px;background:#3b1f6e;color:#c4b5fd;border-radius:99px;">GLOBAL</span>
+                        <span style="font-size:.7rem;padding:2px 7px;background:#431407;color:#fdba74;border-radius:99px;">CORP</span>
+                    </div>
+                </div>
+                <div id="events-container">
+                    <div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Loading events...</div>
+                </div>
+            </div>
+
+            <!-- PRE-MARKET HISTORY TAB -->
+            <div id="tab-premarket-hist" style="display:none">
+                <div class="d-flex justify-content-between mb-2">
+                    <small class="text-muted">Last 7 trading days</small>
+                    <button class="qa-btn neutral" style="font-size:.72rem;padding:4px 10px;" onclick="loadPremarketHistory()">
+                        <i class="fas fa-sync-alt"></i> Refresh
+                    </button>
+                </div>
+                <div id="premarket-history-container">
+                    <div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Loading...</div>
+                </div>
+            </div>
+
+            <!-- FII/DII HISTORY TAB -->
+            <div id="tab-fiidii-hist" style="display:none">
+                <div class="d-flex justify-content-between mb-2">
+                    <small class="text-muted">Last 7 trading days · FII/DII buy-sell flows</small>
+                    <button class="qa-btn neutral" style="font-size:.72rem;padding:4px 10px;" onclick="loadFiiDiiHistory()">
+                        <i class="fas fa-sync-alt"></i> Refresh
+                    </button>
+                </div>
+
+                <!-- FII/DII Aggregate Strip -->
+                <div class="fii-strip mb-3" id="fii-strip">
+                    <div class="fii-cell neutral"><div class="val" id="fs-fii-net">—</div><div class="lbl">FII Net 7D (Cr)</div></div>
+                    <div class="fii-cell neutral"><div class="val" id="fs-dii-net">—</div><div class="lbl">DII Net 7D (Cr)</div></div>
+                    <div class="fii-cell neutral"><div class="val" id="fs-fii-buy">—</div><div class="lbl">FII Buy Avg</div></div>
+                    <div class="fii-cell neutral"><div class="val" id="fs-dii-buy">—</div><div class="lbl">DII Buy Avg</div></div>
+                </div>
+
+                <div id="fiidii-history-container">
+                    <div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Loading...</div>
+                </div>
+            </div>
+
+        </div><!-- mi-tab-content -->
+    </div><!-- RIGHT -->
+
+</div><!-- mi-grid -->
+</div><!-- container-fluid -->
+
+
+<!-- ═══════════════════════════ MODALS ═══════════════════════════════ -->
+
+<!-- Pre-Market Modal -->
+<div class="mi-modal-overlay" id="modal-premarket">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">🌅</span> Pre-Market Sentiment
+            <button onclick="closeModal('premarket')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-premarket" onsubmit="submitPremarket(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Date *</label>
+                    <input type="date" class="form-control" id="pm-date" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">SGX Nifty Level *</label>
+                    <input type="number" step="0.01" class="form-control" id="pm-sgx" placeholder="e.g. 24500" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Gap Points</label>
+                    <input type="number" step="0.01" class="form-control" id="pm-gap" placeholder="+120 or -80">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Gap %</label>
+                    <input type="number" step="0.001" class="form-control" id="pm-gap-pct" placeholder="0.49">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Pre-Open Trend *</label>
+                    <select class="form-select" id="pm-trend" required>
+                        <option value="">— Select —</option>
+                        <option value="VERY_BULLISH">Very Bullish (Gap Up > 1%)</option>
+                        <option value="BULLISH">Bullish (Gap Up 0.2–1%)</option>
+                        <option value="NEUTRAL">Neutral (Flat ±0.2%)</option>
+                        <option value="BEARISH">Bearish (Gap Down 0.2–1%)</option>
+                        <option value="VERY_BEARISH">Very Bearish (Gap Down > 1%)</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">News Sentiment Score (-10 to +10)</label>
+                    <input type="number" step="0.1" min="-10" max="10" class="form-control" id="pm-sentiment" value="0">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">FII Net Position (Cr)</label>
+                    <input type="number" step="0.01" class="form-control" id="pm-fii" placeholder="-500 or +800">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">DII Net Position (Cr)</label>
+                    <input type="number" step="0.01" class="form-control" id="pm-dii" placeholder="+300">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Predicted Open</label>
+                    <input type="number" step="0.01" class="form-control" id="pm-pred-open" placeholder="24450">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Predicted Direction</label>
+                    <select class="form-select" id="pm-pred-dir">
+                        <option value="UP">UP</option>
+                        <option value="DOWN">DOWN</option>
+                        <option value="SIDEWAYS">SIDEWAYS</option>
+                    </select>
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn success flex-fill">
+                            <i class="fas fa-save"></i> Save Pre-Market Data
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('premarket')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- FII/DII Modal -->
+<div class="mi-modal-overlay" id="modal-fiidii">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">📊</span> FII / DII Data Entry
+            <button onclick="closeModal('fiidii')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <p style="font-size:.8rem;color:#64748b;margin-bottom:14px;">
+            Source: <a href="https://www.nseindia.com/products-services/institutional-investment-in-securities" target="_blank" style="color:#6366f1;">NSE India — FII/DII</a>
+        </p>
+        <form id="form-fiidii" onsubmit="submitFiiDii(event)">
+            <div class="row g-3">
+                <div class="col-12">
+                    <label class="form-label">Date *</label>
+                    <input type="date" class="form-control" id="fd-date" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">FII Buy (₹ Cr) *</label>
+                    <input type="number" step="0.01" class="form-control" id="fd-fii-buy" required placeholder="5000">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">FII Sell (₹ Cr) *</label>
+                    <input type="number" step="0.01" class="form-control" id="fd-fii-sell" required placeholder="4500">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">DII Buy (₹ Cr) *</label>
+                    <input type="number" step="0.01" class="form-control" id="fd-dii-buy" required placeholder="3000">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">DII Sell (₹ Cr) *</label>
+                    <input type="number" step="0.01" class="form-control" id="fd-dii-sell" required placeholder="2500">
+                </div>
+                <div class="col-12">
+                    <div id="fd-calc" style="background:#0f172a;border-radius:8px;padding:10px;font-size:.82rem;color:#94a3b8;">
+                        Enter values above to see net flow...
+                    </div>
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn success flex-fill">
+                            <i class="fas fa-save"></i> Save FII/DII Data
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('fiidii')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Corporate Event Modal -->
+<div class="mi-modal-overlay" id="modal-corporate">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">🏢</span> Add Corporate Event
+            <button onclick="closeModal('corporate')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-corporate" onsubmit="submitCorporate(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Symbol *</label>
+                    <input type="text" class="form-control" id="ce-symbol" placeholder="e.g. RELIANCE" style="text-transform:uppercase" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Ex-Date *</label>
+                    <input type="date" class="form-control" id="ce-date" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Event Type *</label>
+                    <select class="form-select" id="ce-type" required>
+                        <option value="">— Select —</option>
+                        <option value="DIVIDEND">Dividend</option>
+                        <option value="EARNINGS">Quarterly Results</option>
+                        <option value="STOCK_SPLIT">Stock Split</option>
+                        <option value="BONUS">Bonus Issue</option>
+                        <option value="RIGHTS_ISSUE">Rights Issue</option>
+                        <option value="AGM">AGM</option>
+                        <option value="OTHER">Other</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Impact on NIFTY</label>
+                    <select class="form-select" id="ce-impact">
+                        <option value="HIGH">HIGH (Nifty50 constituent)</option>
+                        <option value="MEDIUM" selected>MEDIUM</option>
+                        <option value="LOW">LOW</option>
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label class="form-label">Description</label>
+                    <input type="text" class="form-control" id="ce-desc" placeholder="e.g. Rs 10/share dividend">
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn info flex-fill">
+                            <i class="fas fa-plus"></i> Add Event
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('corporate')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Macro Event Modal -->
+<div class="mi-modal-overlay" id="modal-macro">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">🏛️</span> Add Macro / Budget Event
+            <button onclick="closeModal('macro')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-macro" onsubmit="submitMacro(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Date *</label>
+                    <input type="date" class="form-control" id="me-date" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Event Name *</label>
+                    <input type="text" class="form-control" id="me-name" placeholder="e.g. RBI MPC Decision" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Type *</label>
+                    <select class="form-select" id="me-type" required>
+                        <option value="">— Select —</option>
+                        <option value="MONETARY_POLICY">Monetary Policy (RBI)</option>
+                        <option value="BUDGET">Union Budget</option>
+                        <option value="MACRO_DATA">Macro Data (GDP/CPI)</option>
+                        <option value="ELECTION">Election</option>
+                        <option value="OTHER">Other</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Impact Level *</label>
+                    <select class="form-select" id="me-impact" required>
+                        <option value="CRITICAL">CRITICAL</option>
+                        <option value="HIGH" selected>HIGH</option>
+                        <option value="MEDIUM">MEDIUM</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Previous Value</label>
+                    <input type="number" step="0.01" class="form-control" id="me-prev" placeholder="e.g. 6.50">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Consensus Estimate</label>
+                    <input type="number" step="0.01" class="form-control" id="me-est" placeholder="e.g. 6.50">
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn warning flex-fill">
+                            <i class="fas fa-plus"></i> Add Macro Event
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('macro')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Global Event Modal -->
+<div class="mi-modal-overlay" id="modal-global">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">🌍</span> Add Global Market Event
+            <button onclick="closeModal('global')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-global" onsubmit="submitGlobal(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Date *</label>
+                    <input type="date" class="form-control" id="ge-date" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Event Name *</label>
+                    <input type="text" class="form-control" id="ge-name" placeholder="e.g. US Fed Rate Decision" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Country *</label>
+                    <select class="form-select" id="ge-country" required>
+                        <option value="">— Select —</option>
+                        <option value="USA">USA (Fed / NFP / CPI)</option>
+                        <option value="EU">EU (ECB)</option>
+                        <option value="CHINA">China</option>
+                        <option value="JAPAN">Japan (BOJ)</option>
+                        <option value="GLOBAL">Global</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Impact on India</label>
+                    <select class="form-select" id="ge-impact">
+                        <option value="CRITICAL">CRITICAL</option>
+                        <option value="HIGH" selected>HIGH</option>
+                        <option value="MEDIUM">MEDIUM</option>
+                        <option value="LOW">LOW</option>
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label class="form-label">Description</label>
+                    <input type="text" class="form-control" id="ge-desc" placeholder="FOMC — possible rate cut signal">
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn info flex-fill">
+                            <i class="fas fa-plus"></i> Add Global Event
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('global')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Capital Flow Modal -->
+<div class="mi-modal-overlay" id="modal-capital">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">💰</span> Record Capital / Fund Flow
+            <button onclick="closeModal('capital')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-capital" onsubmit="submitCapital(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Transaction Type *</label>
+                    <select class="form-select" id="cap-type" required>
+                        <option value="">— Select —</option>
+                        <option value="DEPOSIT">Deposit (Add funds)</option>
+                        <option value="WITHDRAWAL">Withdrawal</option>
+                        <option value="PROFIT_WITHDRAWAL">Profit Withdrawal</option>
+                        <option value="LOSS_ADJUSTMENT">Loss Adjustment</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Amount (₹) *</label>
+                    <input type="number" step="0.01" class="form-control" id="cap-amount" placeholder="50000" required>
+                </div>
+                <div class="col-12">
+                    <label class="form-label">Notes</label>
+                    <input type="text" class="form-control" id="cap-notes" placeholder="Monthly top-up for April 2025">
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn success flex-fill">
+                            <i class="fas fa-save"></i> Record Transaction
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('capital')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- User Profile Modal -->
+<div class="mi-modal-overlay" id="modal-user">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">👤</span> My Trading Profile
+            <button onclick="closeModal('user')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <form id="form-user" onsubmit="submitUser(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Full Name *</label>
+                    <input type="text" class="form-control" id="usr-name" placeholder="Your Name" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Email *</label>
+                    <input type="email" class="form-control" id="usr-email" placeholder="your@email.com" required>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Mobile</label>
+                    <input type="text" class="form-control" id="usr-mobile" placeholder="9999999999">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Risk Profile</label>
+                    <select class="form-select" id="usr-risk">
+                        <option value="CONSERVATIVE">Conservative</option>
+                        <option value="MODERATE" selected>Moderate</option>
+                        <option value="AGGRESSIVE">Aggressive</option>
+                    </select>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Trading Capital (₹)</label>
+                    <input type="number" step="1000" class="form-control" id="usr-capital" placeholder="500000">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Max Drawdown Limit (%)</label>
+                    <input type="number" step="0.1" class="form-control" id="usr-maxdd" placeholder="10">
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn primary flex-fill">
+                            <i class="fas fa-save"></i> Save Profile
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('user')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Risk Rules Modal -->
+<div class="mi-modal-overlay" id="modal-risk">
+    <div class="mi-modal-box">
+        <div class="mi-modal-title">
+            <span class="icon">🛡️</span> Risk Management Rules
+            <button onclick="closeModal('risk')" style="margin-left:auto;background:none;border:none;color:#64748b;font-size:1.2rem;">✕</button>
+        </div>
+        <p style="font-size:.78rem;color:#64748b;margin-bottom:12px;">
+            These rules control when trades are placed and when to stop for the day.
+        </p>
+        <form id="form-risk" onsubmit="submitRisk(event)">
+            <div class="row g-3">
+                <div class="col-6">
+                    <label class="form-label">Max Risk Per Trade (%)</label>
+                    <input type="number" step="0.1" class="form-control" id="rk-trade-risk" placeholder="2.0" value="2.0">
+                    <small class="text-muted" style="font-size:.7rem;">2% of capital = ₹10,000 on ₹5L capital</small>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Max Daily Loss (%)</label>
+                    <input type="number" step="0.1" class="form-control" id="rk-daily-loss" placeholder="5.0" value="5.0">
+                    <small class="text-muted" style="font-size:.7rem;">Stop trading if day loss exceeds this</small>
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Max Open Positions</label>
+                    <input type="number" class="form-control" id="rk-max-pos" placeholder="5" value="5">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Min Confidence to Trade (%)</label>
+                    <input type="number" step="1" class="form-control" id="rk-min-conf" placeholder="70" value="70">
+                </div>
+                <div class="col-6">
+                    <label class="form-label">Min Risk:Reward Ratio</label>
+                    <input type="number" step="0.1" class="form-control" id="rk-rr" placeholder="1.5" value="1.5">
+                    <small class="text-muted" style="font-size:.7rem;">1.5 = risk 1, target 1.5</small>
+                </div>
+                <div class="col-12">
+                    <div class="d-flex gap-2 mt-2">
+                        <button type="submit" class="qa-btn danger flex-fill">
+                            <i class="fas fa-shield-alt"></i> Update Risk Rules
+                        </button>
+                        <button type="button" class="qa-btn neutral" onclick="closeModal('risk')">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Required Fields Popup -->
+<div class="mi-modal-overlay" id="modal-required-warning">
+    <div class="mi-modal-box" style="max-width:380px;">
+        <div class="mi-modal-title" style="color:#ef4444;">
+            <span class="icon">⚠️</span> Required Fields Missing
+        </div>
+        <p style="font-size:.85rem;color:#94a3b8;margin-bottom:12px;" id="required-warning-msg"></p>
+        <ul id="required-fields-list" style="font-size:.82rem;color:#fca5a5;padding-left:20px;margin-bottom:16px;"></ul>
+        <button class="qa-btn danger" style="width:100%;" onclick="closeModal('required-warning')">
+            OK — I'll fill them
+        </button>
+    </div>
+</div>
+
+<!-- Toast Stack -->
+<div id="mi-toast-stack"></div>
+
+
+{% endblock %}
+{% block extra_js %}
+<script>
+// ─────────────────────────────────────────────────────────────────
+// CONFIGURATION
+// ─────────────────────────────────────────────────────────────────
+const API = '/api/manual';
+
+// ─────────────────────────────────────────────────────────────────
+// TOAST
+// ─────────────────────────────────────────────────────────────────
+function toast(msg, type='info', duration=4000) {
+    const icons = { success:'✓', error:'✗', info:'ℹ' };
+    const el = document.createElement('div');
+    el.className = `mi-toast ${type}`;
+    el.innerHTML = `<span style="font-size:1rem;">${icons[type]||'ℹ'}</span><span>${msg}</span>`;
+    document.getElementById('mi-toast-stack').appendChild(el);
+    setTimeout(() => el.remove(), duration);
+}
+
+// ─────────────────────────────────────────────────────────────────
+// MODAL OPEN / CLOSE
+// ─────────────────────────────────────────────────────────────────
+function openModal(name) {
+    document.getElementById(`modal-${name}`).classList.add('open');
+    // Pre-load form data where available
+    if (name === 'premarket') loadPremarketForm();
+    if (name === 'fiidii')    loadFiiDiiForm();
+    if (name === 'user')      loadUserForm();
+    if (name === 'fiidii')    setupFiiCalc();
+}
+function closeModal(name) {
+    document.getElementById(`modal-${name}`).classList.remove('open');
+}
+// Close overlay on backdrop click
+document.querySelectorAll('.mi-modal-overlay').forEach(el => {
+    el.addEventListener('click', e => { if (e.target === el) el.classList.remove('open'); });
+});
+
+// ─────────────────────────────────────────────────────────────────
+// TAB SWITCHING
+// ─────────────────────────────────────────────────────────────────
+function switchTab(name, btn) {
+    document.querySelectorAll('[id^="tab-"]').forEach(t => t.style.display = 'none');
+    document.querySelectorAll('#rightTabs .nav-link').forEach(b => b.classList.remove('active'));
+    document.getElementById(`tab-${name}`).style.display = 'block';
+    btn.classList.add('active');
+    // Lazy-load tab data
+    if (name === 'premarket-hist') loadPremarketHistory();
+    if (name === 'fiidii-hist')    loadFiiDiiHistory();
+    if (name === 'events')         loadEvents();
+}
+
+// ─────────────────────────────────────────────────────────────────
+// STATUS CARDS
+// ─────────────────────────────────────────────────────────────────
+async function loadStatus() {
+    try {
+        const res = await fetch(`${API}/status`);
+        const data = await res.json();
+        const container = document.getElementById('status-cards-container');
+        const priorityLabels = { critical:'DAILY', setup:'SETUP', monthly:'MONTHLY', weekly:'WEEKLY' };
+
+        let lastPriority = null;
+        let html = '';
+        // Group by priority
+        const groups = {};
+        for (const t of data.tables) {
+            (groups[t.priority] = groups[t.priority] || []).push(t);
+        }
+        const order = ['critical','setup','weekly','monthly'];
+        for (const p of order) {
+            if (!groups[p]) continue;
+            html += `<div class="section-hdr px-2">${priorityLabels[p] || p.toUpperCase()}</div>`;
+            for (const t of groups[p]) {
+                html += `
+                <div class="status-card ${t.status}" onclick="handleStatusAction('${t.action}','${t.table}')">
+                    <div class="status-dot ${t.status}"></div>
+                    <div>
+                        <div class="sc-name">${t.name}</div>
+                        <div class="sc-msg">${t.message}</div>
+                    </div>
+                    <span class="sc-badge">${t.table}</span>
+                </div>`;
+            }
+        }
+        container.innerHTML = html;
+        document.getElementById('last-refresh').textContent = new Date().toLocaleTimeString();
+    } catch(e) {
+        console.error('Status load failed:', e);
+    }
+}
+
+function handleStatusAction(action, table) {
+    const actionMap = {
+        auto_fill_daily: () => runAutoFillDaily(),
+        open_user_form:  () => openModal('user'),
+        open_account_form: () => toast('Go to Accounts page or edit .env for Zerodha keys', 'info'),
+        open_risk_form:  () => openModal('risk'),
+        fill_calendar:   () => toast('Run: python scripts/initial_setup.py to generate calendar', 'info', 6000),
+        auto_fill_events:() => runAutoFillEvents(),
+        open_billing_form: () => openModal('capital'),
+    };
+    (actionMap[action] || (() => toast(`Click the form button on the left for: ${table}`, 'info')))();
+}
+
+// ─────────────────────────────────────────────────────────────────
+// NEWS FEED
+// ─────────────────────────────────────────────────────────────────
+async function refreshNews() {
+    const btn = document.getElementById('btn-news');
+    const container = document.getElementById('news-feed-container');
+    btn.classList.add('loading'); btn.disabled = true;
+    container.innerHTML = '<div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Fetching live news...</div>';
+    try {
+        const res = await fetch(`${API}/news-feed`);
+        const data = await res.json();
+        document.getElementById('news-count').textContent = `${data.count} articles`;
+        if (!data.articles || data.articles.length === 0) {
+            container.innerHTML = '<div class="text-center text-muted py-4">No news available. Check internet connection.</div>';
+            return;
+        }
+        container.innerHTML = data.articles.map(a => `
+            <div class="news-item ${a.sentiment || 'NEUTRAL'}">
+                <div class="news-title">
+                    ${a.link && a.link !== '#' ? `<a href="${a.link}" target="_blank" style="color:inherit;text-decoration:none;">${a.title}</a>` : a.title}
+                    <span class="news-badge badge-${a.sentiment || 'NEUTRAL'}">${a.sentiment || '—'}</span>
+                </div>
+                <div class="news-meta">
+                    <i class="fas fa-rss" style="font-size:.65rem;margin-right:3px;"></i>${a.source}
+                    ${a.published ? ' · ' + new Date(a.published).toLocaleString('en-IN',{hour:'2-digit',minute:'2-digit',month:'short',day:'numeric'}) : ''}
+                </div>
+            </div>
+        `).join('');
+    } catch(e) {
+        container.innerHTML = `<div class="text-center text-danger py-4"><i class="fas fa-exclamation-circle"></i> Failed to load news: ${e.message}</div>`;
+    } finally {
+        btn.classList.remove('loading'); btn.disabled = false;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// EVENT CALENDAR
+// ─────────────────────────────────────────────────────────────────
+async function loadEvents() {
+    const container = document.getElementById('events-container');
+    container.innerHTML = '<div class="text-center text-muted py-4"><i class="fas fa-spinner fa-spin"></i> Loading events...</div>';
+    try {
+        const res = await fetch(`${API}/upcoming-events?days=14`);
+        const data = await res.json();
+        if (!data.events || data.events.length === 0) {
+            container.innerHTML = `
+                <div class="text-center py-4">
+                    <div style="font-size:2rem;margin-bottom:8px;">📅</div>
+                    <p class="text-muted" style="font-size:.85rem;">No upcoming events in DB for the next 14 days.</p>
+                    <button class="qa-btn success" onclick="runAutoFillEvents()" style="margin:0 auto;">
+                        <i class="fas fa-magic"></i> Fetch from NSE
+                    </button>
+                </div>`;
+            return;
+        }
+        const srcColors = { CALENDAR:'#064e3b', MACRO:'#1e3a8a', GLOBAL:'#3b1f6e', CORP:'#431407' };
+        const srcTextColors = { CALENDAR:'#6ee7b7', MACRO:'#93c5fd', GLOBAL:'#c4b5fd', CORP:'#fdba74' };
+        container.innerHTML = data.events.map(ev => {
+            const d = new Date(ev.date);
+            const day = d.getDate();
+            const mon = d.toLocaleString('en-IN',{month:'short'});
+            const bg  = srcColors[ev.source] || '#1e293b';
+            const fg  = srcTextColors[ev.source] || '#94a3b8';
+            const sev = ev.severity || 'MEDIUM';
+            return `
+            <div class="ev-item">
+                <div class="ev-date">
+                    <div class="ev-day">${day}</div>
+                    <div class="ev-mon">${mon}</div>
+                </div>
+                <div class="ev-info">
+                    <div class="ev-title">${ev.title}</div>
+                    <div class="ev-cat">
+                        <span style="background:${bg};color:${fg};font-size:.65rem;padding:1px 7px;border-radius:99px;">${ev.source}</span>
+                        &nbsp;${ev.category || ''}
+                    </div>
+                </div>
+                <div class="ev-sev sev-${sev}">${sev}</div>
+            </div>`;
+        }).join('');
+    } catch(e) {
+        container.innerHTML = `<div class="text-center text-danger py-3">Error loading events: ${e.message}</div>`;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// AUTO-FILL BUTTONS
+// ─────────────────────────────────────────────────────────────────
+async function runAutoFillDaily() {
+    const btn = document.getElementById('btn-auto-fill');
+    btn.classList.add('loading'); btn.disabled = true;
+    toast('🔄 Fetching SGX Nifty, FII/DII from market sources...', 'info', 8000);
+    try {
+        const res = await fetch(`${API}/auto-fill-daily`, { method:'POST' });
+        const data = await res.json();
+        toast(data.message, data.status === 'started' ? 'success' : 'error');
+        setTimeout(() => { loadStatus(); }, 5000);
+    } catch(e) {
+        toast('Auto-fill failed: ' + e.message, 'error');
+    } finally {
+        setTimeout(() => { btn.classList.remove('loading'); btn.disabled = false; }, 3000);
+    }
+}
+
+async function runAutoFillEvents() {
+    const btn = document.getElementById('btn-corp-fetch');
+    btn.classList.add('loading'); btn.disabled = true;
+    toast('🏢 Fetching corporate events from NSE...', 'info', 8000);
+    try {
+        const res = await fetch(`${API}/auto-fill-events`, { method:'POST' });
+        const data = await res.json();
+        toast(data.message, data.status === 'started' ? 'success' : 'error');
+        setTimeout(() => { loadStatus(); loadEvents(); }, 5000);
+    } catch(e) {
+        toast('Corporate events fetch failed: ' + e.message, 'error');
+    } finally {
+        setTimeout(() => { btn.classList.remove('loading'); btn.disabled = false; }, 3000);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// FORM LOADERS (pre-populate from DB)
+// ─────────────────────────────────────────────────────────────────
+async function loadPremarketForm() {
+    document.getElementById('pm-date').value = new Date().toISOString().split('T')[0];
+    try {
+        const res = await fetch(`${API}/form-data/pre-market`);
+        const d = await res.json();
+        if (d.status === 'found' && d.data) {
+            const r = d.data;
+            if (r.sgx_nifty)           document.getElementById('pm-sgx').value = r.sgx_nifty;
+            if (r.gap_up_down_points)   document.getElementById('pm-gap').value = r.gap_up_down_points;
+            if (r.gap_up_down_percent)  document.getElementById('pm-gap-pct').value = r.gap_up_down_percent;
+            if (r.pre_open_trend)       document.getElementById('pm-trend').value = r.pre_open_trend;
+            if (r.news_sentiment_score) document.getElementById('pm-sentiment').value = r.news_sentiment_score;
+            if (r.fii_net_position)     document.getElementById('pm-fii').value = r.fii_net_position;
+            if (r.dii_net_position)     document.getElementById('pm-dii').value = r.dii_net_position;
+            if (r.predicted_open_price) document.getElementById('pm-pred-open').value = r.predicted_open_price;
+            if (r.predicted_trend)      document.getElementById('pm-pred-dir').value = r.predicted_trend;
+        }
+    } catch(e) {}
+}
+
+async function loadFiiDiiForm() {
+    document.getElementById('fd-date').value = new Date().toISOString().split('T')[0];
+    try {
+        const res = await fetch(`${API}/form-data/fii-dii`);
+        const d = await res.json();
+        if (d.status === 'found' && d.data) {
+            const r = d.data;
+            if (r.fii_buy)  document.getElementById('fd-fii-buy').value  = r.fii_buy;
+            if (r.fii_sell) document.getElementById('fd-fii-sell').value = r.fii_sell;
+            if (r.dii_buy)  document.getElementById('fd-dii-buy').value  = r.dii_buy;
+            if (r.dii_sell) document.getElementById('fd-dii-sell').value = r.dii_sell;
+            updateFiiCalc();
+        }
+    } catch(e) {}
+}
+
+async function loadUserForm() {
+    try {
+        const res = await fetch(`${API}/form-data/user`);
+        const d = await res.json();
+        if (d.status === 'found' && d.data) {
+            const r = d.data;
+            if (r.user_name)           document.getElementById('usr-name').value = r.user_name;
+            if (r.email)               document.getElementById('usr-email').value = r.email;
+            if (r.mobile_number)       document.getElementById('usr-mobile').value = r.mobile_number;
+            if (r.risk_profile)        document.getElementById('usr-risk').value = r.risk_profile;
+            if (r.default_capital)     document.getElementById('usr-capital').value = r.default_capital;
+            if (r.max_drawdown_limit)  document.getElementById('usr-maxdd').value = r.max_drawdown_limit;
+        }
+    } catch(e) {}
+}
+
+// ─────────────────────────────────────────────────────────────────
+// FII/DII CALC
+// ─────────────────────────────────────────────────────────────────
+function setupFiiCalc() {
+    ['fd-fii-buy','fd-fii-sell','fd-dii-buy','fd-dii-sell'].forEach(id => {
+        document.getElementById(id).addEventListener('input', updateFiiCalc);
+    });
+}
+function updateFiiCalc() {
+    const fb = parseFloat(document.getElementById('fd-fii-buy').value) || 0;
+    const fs = parseFloat(document.getElementById('fd-fii-sell').value) || 0;
+    const db = parseFloat(document.getElementById('fd-dii-buy').value) || 0;
+    const ds = parseFloat(document.getElementById('fd-dii-sell').value) || 0;
+    const fNet = fb - fs;
+    const dNet = db - ds;
+    const total = fNet + dNet;
+    const color = total > 0 ? '#10b981' : total < 0 ? '#ef4444' : '#94a3b8';
+    document.getElementById('fd-calc').innerHTML = `
+        <span style="color:#94a3b8;">FII Net: </span><span style="color:${fNet>=0?'#10b981':'#ef4444'};font-weight:600;">₹${fNet.toLocaleString('en-IN')} Cr</span>
+        &nbsp;&nbsp;
+        <span style="color:#94a3b8;">DII Net: </span><span style="color:${dNet>=0?'#10b981':'#ef4444'};font-weight:600;">₹${dNet.toLocaleString('en-IN')} Cr</span>
+        &nbsp;&nbsp;
+        <span style="color:#94a3b8;">Combined: </span><span style="color:${color};font-weight:700;">₹${total.toLocaleString('en-IN')} Cr</span>
+    `;
+}
+
+// ─────────────────────────────────────────────────────────────────
+// FORM SUBMISSION HELPERS
+// ─────────────────────────────────────────────────────────────────
+function showRequiredWarning(fields) {
+    document.getElementById('required-warning-msg').textContent = 'Please fill the following required fields:';
+    document.getElementById('required-fields-list').innerHTML = fields.map(f => `<li>${f}</li>`).join('');
+    openModal('required-warning');
+}
+
+async function apiPost(url, body) {
+    const res  = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    return await res.json();
+}
+
+async function submitPremarket(e) {
+    e.preventDefault();
+    const date = document.getElementById('pm-date').value;
+    const sgx  = document.getElementById('pm-sgx').value;
+    const trend = document.getElementById('pm-trend').value;
+    if (!date || !sgx || !trend) {
+        showRequiredWarning(['Date', 'SGX Nifty Level', 'Pre-Open Trend']); return;
+    }
+    const data = await apiPost(`${API}/save-pre-market`, {
+        trade_date: date, sgx_nifty: parseFloat(sgx),
+        sgx_return: parseFloat(document.getElementById('pm-gap-pct').value) || 0,
+        gap_points: parseFloat(document.getElementById('pm-gap').value) || 0,
+        gap_pct:    parseFloat(document.getElementById('pm-gap-pct').value) || 0,
+        pre_open_trend: trend,
+        sentiment_score: parseFloat(document.getElementById('pm-sentiment').value) || 0,
+        fii_net: parseFloat(document.getElementById('pm-fii').value) || 0,
+        dii_net: parseFloat(document.getElementById('pm-dii').value) || 0,
+        predicted_open: parseFloat(document.getElementById('pm-pred-open').value) || null,
+        predicted_trend: document.getElementById('pm-pred-dir').value,
+    });
+    if (data.status === 'success') { toast('✅ Pre-market data saved!', 'success'); closeModal('premarket'); loadStatus(); }
+    else if (data.missing_fields)  { showRequiredWarning(data.missing_fields); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitFiiDii(e) {
+    e.preventDefault();
+    const payload = {
+        trade_date: document.getElementById('fd-date').value,
+        fii_buy:    parseFloat(document.getElementById('fd-fii-buy').value),
+        fii_sell:   parseFloat(document.getElementById('fd-fii-sell').value),
+        dii_buy:    parseFloat(document.getElementById('fd-dii-buy').value),
+        dii_sell:   parseFloat(document.getElementById('fd-dii-sell').value),
+    };
+    const missing = Object.entries(payload).filter(([k,v]) => !v && v !== 0).map(([k]) => k);
+    if (missing.length) { showRequiredWarning(missing); return; }
+    const data = await apiPost(`${API}/save-fii-dii`, payload);
+    if (data.status === 'success') { toast('✅ ' + data.message, 'success'); closeModal('fiidii'); loadStatus(); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitCorporate(e) {
+    e.preventDefault();
+    const data = await apiPost(`${API}/save-corporate-event`, {
+        symbol:      document.getElementById('ce-symbol').value.toUpperCase(),
+        event_type:  document.getElementById('ce-type').value,
+        event_date:  document.getElementById('ce-date').value,
+        impact:      document.getElementById('ce-impact').value,
+        description: document.getElementById('ce-desc').value,
+    });
+    if (data.missing_fields) { showRequiredWarning(data.missing_fields); return; }
+    if (data.status === 'success') { toast('✅ Corporate event added!', 'success'); closeModal('corporate'); loadStatus(); loadEvents(); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitMacro(e) {
+    e.preventDefault();
+    const data = await apiPost(`${API}/save-macro-event`, {
+        event_date:         document.getElementById('me-date').value,
+        event_name:         document.getElementById('me-name').value,
+        event_type:         document.getElementById('me-type').value,
+        impact_level:       document.getElementById('me-impact').value,
+        previous_value:     parseFloat(document.getElementById('me-prev').value) || null,
+        consensus_estimate: parseFloat(document.getElementById('me-est').value) || null,
+    });
+    if (data.missing_fields) { showRequiredWarning(data.missing_fields); return; }
+    if (data.status === 'success') { toast('✅ Macro event saved!', 'success'); closeModal('macro'); loadStatus(); loadEvents(); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitGlobal(e) {
+    e.preventDefault();
+    const data = await apiPost(`${API}/save-global-event`, {
+        event_date:    document.getElementById('ge-date').value,
+        event_name:    document.getElementById('ge-name').value,
+        country:       document.getElementById('ge-country').value,
+        impact_on_india: document.getElementById('ge-impact').value,
+        description:   document.getElementById('ge-desc').value,
+    });
+    if (data.missing_fields) { showRequiredWarning(data.missing_fields); return; }
+    if (data.status === 'success') { toast('✅ Global event saved!', 'success'); closeModal('global'); loadStatus(); loadEvents(); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitCapital(e) {
+    e.preventDefault();
+    const data = await apiPost(`${API}/save-capital-flow`, {
+        transaction_type: document.getElementById('cap-type').value,
+        amount:           parseFloat(document.getElementById('cap-amount').value),
+        notes:            document.getElementById('cap-notes').value,
+    });
+    if (data.missing_fields) { showRequiredWarning(data.missing_fields); return; }
+    if (data.status === 'success') { toast('✅ Capital flow recorded!', 'success'); closeModal('capital'); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitUser(e) {
+    e.preventDefault();
+    const data = await apiPost(`${API}/save-user`, {
+        user_name:          document.getElementById('usr-name').value,
+        email:              document.getElementById('usr-email').value,
+        mobile_number:      document.getElementById('usr-mobile').value,
+        risk_profile:       document.getElementById('usr-risk').value,
+        default_capital:    parseFloat(document.getElementById('usr-capital').value) || 500000,
+        max_drawdown_limit: parseFloat(document.getElementById('usr-maxdd').value) || 10,
+    });
+    if (data.missing_fields) { showRequiredWarning(data.missing_fields); return; }
+    if (data.status === 'success') { toast('✅ Profile saved!', 'success'); closeModal('user'); loadStatus(); }
+    else                           { toast('Error: ' + data.message, 'error'); }
+}
+
+async function submitRisk(e) {
+    e.preventDefault();
+    const payload = {
+        user_id:                   1,
+        rule_name:                 'Default Rules',
+        max_risk_per_trade_percent: parseFloat(document.getElementById('rk-trade-risk').value) || 2,
+        max_daily_loss_percent:    parseFloat(document.getElementById('rk-daily-loss').value) || 5,
+        max_open_positions:        parseInt(document.getElementById('rk-max-pos').value) || 5,
+        min_confidence_to_trade:   parseFloat(document.getElementById('rk-min-conf').value) || 70,
+        min_r_r_ratio:             parseFloat(document.getElementById('rk-rr').value) || 1.5,
+    };
+    // Use direct SQL via user-save endpoint (reuse save-user structure)
+    try {
+        const res  = await fetch('/api/manual/save-risk-config', {
+            method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.status === 'success') { toast('✅ Risk rules updated!', 'success'); closeModal('risk'); loadStatus(); }
+        else                           { toast('Error: ' + data.message, 'error'); }
+    } catch(e) { toast('Network error: ' + e.message, 'error'); }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// HISTORY TABLES
+// ─────────────────────────────────────────────────────────────────
+async function loadPremarketHistory() {
+    const c = document.getElementById('premarket-history-container');
+    c.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Loading...</div>';
+    try {
+        const res  = await fetch(`${API}/history/pre-market?days=7`);
+        const data = await res.json();
+        if (!data.rows || data.rows.length === 0) {
+            c.innerHTML = '<div class="text-center text-muted py-4">No pre-market data yet. Click Auto-Fill Today.</div>'; return;
+        }
+        const trendBadge = t => {
+            const colors = { VERY_BULLISH:'#064e3b', BULLISH:'#065f46', NEUTRAL:'#1e293b', BEARISH:'#450a0a', VERY_BEARISH:'#450a0a' };
+            const tc     = { VERY_BULLISH:'#6ee7b7', BULLISH:'#a7f3d0', NEUTRAL:'#94a3b8', BEARISH:'#fca5a5', VERY_BEARISH:'#f87171' };
+            return `<span style="background:${colors[t]||'#1e293b'};color:${tc[t]||'#94a3b8'};font-size:.68rem;padding:2px 8px;border-radius:99px;">${t||'—'}</span>`;
+        };
+        c.innerHTML = `<table class="table table-dark table-sm" style="font-size:.82rem;">
+            <thead><tr>
+                <th>Date</th><th>SGX Nifty</th><th>Gap (pts)</th><th>Gap %</th><th>Trend</th><th>Sentiment</th>
+            </tr></thead><tbody>
+            ${data.rows.map(r => `<tr>
+                <td>${r.trade_date}</td>
+                <td>${r.sgx_nifty ? Number(r.sgx_nifty).toFixed(2) : '—'}</td>
+                <td style="color:${r.gap_up_down_points>=0?'#10b981':'#ef4444'}">${r.gap_up_down_points ? (r.gap_up_down_points>0?'+':'')+Number(r.gap_up_down_points).toFixed(1) : '—'}</td>
+                <td style="color:${r.gap_up_down_percent>=0?'#10b981':'#ef4444'}">${r.gap_up_down_percent ? (r.gap_up_down_percent>0?'+':'')+Number(r.gap_up_down_percent).toFixed(2)+'%' : '—'}</td>
+                <td>${trendBadge(r.pre_open_trend)}</td>
+                <td>${r.news_sentiment_score !== null ? r.news_sentiment_score : '—'}</td>
+            </tr>`).join('')}
+            </tbody></table>`;
+    } catch(e) {
+        c.innerHTML = `<div class="text-center text-danger py-3">Error: ${e.message}</div>`;
+    }
+}
+
+async function loadFiiDiiHistory() {
+    const c = document.getElementById('fiidii-history-container');
+    c.innerHTML = '<div class="text-center text-muted py-3"><i class="fas fa-spinner fa-spin"></i> Loading...</div>';
+    try {
+        const res  = await fetch(`${API}/history/fii-dii?days=7`);
+        const data = await res.json();
+        if (!data.rows || data.rows.length === 0) {
+            c.innerHTML = '<div class="text-center text-muted py-4">No FII/DII data yet. Click Auto-Fill Today.</div>'; return;
+        }
+        // Update strip aggregates
+        const fiiNetTotal = data.rows.reduce((s,r) => s + (parseFloat(r.fii_net)||0), 0);
+        const diiNetTotal = data.rows.reduce((s,r) => s + (parseFloat(r.dii_net)||0), 0);
+        const fiiBuyAvg   = data.rows.reduce((s,r) => s + (parseFloat(r.fii_buy)||0), 0) / data.rows.length;
+        const diiBuyAvg   = data.rows.reduce((s,r) => s + (parseFloat(r.dii_buy)||0), 0) / data.rows.length;
+
+        const fmtCr = v => `₹${Math.abs(v).toLocaleString('en-IN',{maximumFractionDigits:0})} Cr`;
+        document.getElementById('fs-fii-net').textContent = fmtCr(fiiNetTotal);
+        document.getElementById('fs-dii-net').textContent = fmtCr(diiNetTotal);
+        document.getElementById('fs-fii-buy').textContent = fmtCr(fiiBuyAvg);
+        document.getElementById('fs-dii-buy').textContent = fmtCr(diiBuyAvg);
+        document.getElementById('fii-strip').querySelectorAll('.fii-cell').forEach((el,i) => {
+            const vals = [fiiNetTotal, diiNetTotal, fiiBuyAvg, diiBuyAvg];
+            el.className = 'fii-cell ' + (vals[i] > 0 ? 'positive' : vals[i] < 0 ? 'negative' : 'neutral');
+        });
+
+        c.innerHTML = `<table class="table table-dark table-sm" style="font-size:.82rem;">
+            <thead><tr>
+                <th>Date</th><th>FII Buy</th><th>FII Sell</th><th>FII Net</th>
+                <th>DII Buy</th><th>DII Sell</th><th>DII Net</th>
+            </tr></thead><tbody>
+            ${data.rows.map(r => {
+                const fn = parseFloat(r.fii_net)||0;
+                const dn = parseFloat(r.dii_net)||0;
+                return `<tr>
+                    <td>${r.trade_date}</td>
+                    <td style="color:#94a3b8;">${r.fii_buy ? '₹'+Number(r.fii_buy).toLocaleString('en-IN',{maximumFractionDigits:0}) : '—'}</td>
+                    <td style="color:#94a3b8;">${r.fii_sell ? '₹'+Number(r.fii_sell).toLocaleString('en-IN',{maximumFractionDigits:0}) : '—'}</td>
+                    <td style="color:${fn>=0?'#10b981':'#ef4444'};font-weight:600;">${fn>=0?'+':''}₹${Math.abs(fn).toLocaleString('en-IN',{maximumFractionDigits:0})}</td>
+                    <td style="color:#94a3b8;">${r.dii_buy ? '₹'+Number(r.dii_buy).toLocaleString('en-IN',{maximumFractionDigits:0}) : '—'}</td>
+                    <td style="color:#94a3b8;">${r.dii_sell ? '₹'+Number(r.dii_sell).toLocaleString('en-IN',{maximumFractionDigits:0}) : '—'}</td>
+                    <td style="color:${dn>=0?'#10b981':'#ef4444'};font-weight:600;">${dn>=0?'+':''}₹${Math.abs(dn).toLocaleString('en-IN',{maximumFractionDigits:0})}</td>
+                </tr>`;
+            }).join('')}
+            </tbody></table>`;
+    } catch(e) {
+        c.innerHTML = `<div class="text-center text-danger py-3">Error: ${e.message}</div>`;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// INIT
+// ─────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+    loadStatus();
+    refreshNews();
+    // Auto-refresh every 5 minutes
+    setInterval(refreshNews, 5 * 60 * 1000);
+    setInterval(loadStatus,  2 * 60 * 1000);
+});
+</script>
+{% endblock %}

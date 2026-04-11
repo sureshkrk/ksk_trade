@@ -17,6 +17,9 @@ from decimal import Decimal
 from config.settings import config
 from utils.database import db
 from utils.zerodha_client import zerodha_client
+from utils.corporate_events_fetcher import CorporateEventsFetcher
+from pipelines.enhanced_feature_calculator import EnhancedFeatureCalculator
+from pipelines.critical_feature_calculator import CriticalFeatureCalculator
 
 logger.remove()
 logger.add(sys.stdout, level=config.logging.level)
@@ -33,7 +36,20 @@ class RealTimeDataPipeline:
         self.db = db
         self.zerodha = zerodha_client
         self.ist = pytz.timezone('Asia/Kolkata')
+        # Initialize enhanced feature calculator
+        self.feature_calculator = EnhancedFeatureCalculator(self.db)
+        self.critical_calculator = CriticalFeatureCalculator()
         self.is_running = False
+        # Initialize corporate events fetcher
+        self.events_fetcher = CorporateEventsFetcher()
+        self.last_events_update = None
+        # Cache for global market data (refresh every 30 minutes during market hours)
+        self._global_data_cache = None
+        self._global_data_last_fetch = None
+        # Pre-open gap cached at market open
+        self._pre_open_gap_today = 0.0
+        self._pre_market_done_date = None
+        self._eod_done_date = None
         
         # Nifty instrument tokens (get from instrument_master)
         self.nifty_spot_token = None
@@ -173,7 +189,7 @@ class RealTimeDataPipeline:
             
             # Get ATM CE and PE instruments
             query = f"""
-                SELECT instrument_token, tradingsymbol, option_type, strike
+                SELECT instrument_token, tradingsymbol, instrument_type, strike_price
                 FROM instrument_master 
                 WHERE strike_price = {atm_strike}
                 AND expiry_date = '{expiry}'
@@ -199,7 +215,7 @@ class RealTimeDataPipeline:
                         'ask': self.safe_decimal(q.get('depth', {}).get('sell', [{}])[0].get('price')),
                     }
                     
-                    if inst['option_type'] == 'CE':
+                    if inst['instrument_type'] == 'CE':
                         ce_data = data
                     else:
                         pe_data = data
@@ -469,142 +485,315 @@ class RealTimeDataPipeline:
             return {}
     
     def get_global_market_data(self) -> Dict:
-        """Get global market data (placeholder - integrate actual APIs)"""
+        """
+        Get real global market data via yfinance.
+        Results are cached for 30 minutes to avoid repeated downloads.
+        """
+        _defaults = {
+            'dow_return': 0.0, 'nasdaq_return': 0.0, 'sp500_return': 0.0,
+            'nikkei_return': 0.0, 'hang_seng_return': 0.0,
+            'usd_inr': 83.5, 'crude_oil_price': 75.0, 'gold_price': 2000.0,
+            'us_bond_10y_yield': 4.5, 'dollar_index_dxy': 105.0,
+            'global_sentiment_score': 50.0,
+        }
         try:
-            # In production, fetch from actual sources
-            # For now, return reasonable defaults
-            return {
-                'dow_return': self.safe_float(0.0),
-                'nasdaq_return': self.safe_float(0.0),
-                'sp500_return': self.safe_float(0.0),
-                'nikkei_return': self.safe_float(0.0),
-                'hang_seng_return': self.safe_float(0.0),
-                'usd_inr': self.safe_float(83.5),
-                'crude_oil_price': self.safe_float(75.0),
-                'gold_price': self.safe_float(2000.0),
-                'us_bond_10y_yield': self.safe_float(4.5),
-                'dollar_index_dxy': self.safe_float(105.0),
-                'global_sentiment_score': self.safe_float(50.0)
+            now = datetime.now(self.ist)
+            # Use cached value if fresh (within 30 minutes)
+            if (self._global_data_cache is not None and
+                    self._global_data_last_fetch is not None and
+                    (now - self._global_data_last_fetch).total_seconds() < 1800):
+                return self._global_data_cache
+
+            import yfinance as yf
+            from datetime import date, timedelta
+
+            today = date.today()
+            start = str(today - timedelta(days=7))     # 7 days back covers weekends/holidays
+            end   = str(today + timedelta(days=1))
+
+            tickers = {
+                'dow':       ('^DJI',       'dow_return'),
+                'sp500':     ('^GSPC',      'sp500_return'),
+                'nasdaq':    ('^IXIC',      'nasdaq_return'),
+                'nikkei':    ('^N225',      'nikkei_return'),
+                'hang_seng': ('^HSI',       'hang_seng_return'),
             }
+            scalar_tickers = {
+                'usd_inr':          'USDINR=X',
+                'crude_oil_price':  'CL=F',
+                'gold_price':       'GC=F',
+                'us_bond_10y_yield':'^TNX',
+                'dollar_index_dxy': 'DX-Y.NYB',
+            }
+
+            result = dict(_defaults)
+
+            # Percentage-return tickers
+            for key, (ticker, col) in tickers.items():
+                try:
+                    df = yf.download(ticker, start=start, end=end,
+                                     progress=False, auto_adjust=True)
+                    if df is not None and not df.empty:
+                        closes = df['Close'].dropna()
+                        if len(closes) >= 2:
+                            prev, last = float(closes.iloc[-2]), float(closes.iloc[-1])
+                            result[col] = round((last - prev) / prev * 100, 4) if prev else 0.0
+                        elif len(closes) == 1:
+                            result[col] = 0.0
+                except Exception as te:
+                    logger.debug(f"yfinance {ticker}: {te}")
+
+            # Scalar-value tickers
+            for col, ticker in scalar_tickers.items():
+                try:
+                    df = yf.download(ticker, start=start, end=end,
+                                     progress=False, auto_adjust=True)
+                    if df is not None and not df.empty:
+                        closes = df['Close'].dropna()
+                        if len(closes) >= 1:
+                            result[col] = round(float(closes.iloc[-1]), 4)
+                except Exception as te:
+                    logger.debug(f"yfinance {ticker}: {te}")
+
+            result['global_sentiment_score'] = 50.0
+
+            self._global_data_cache = result
+            self._global_data_last_fetch = now
+            logger.info(f"✓ Global market data fetched: DOW={result['dow_return']:+.2f}%, "
+                        f"USD/INR={result['usd_inr']:.2f}, GOLD={result['gold_price']:.0f}")
+            return result
+
         except Exception as e:
-            logger.error(f"Error fetching global data: {e}")
-            return {}
+            logger.error(f"Error fetching global data via yfinance: {e}")
+            return _defaults
     
     def calculate_complete_features(self, candle_time: datetime) -> Dict:
         """
-        Calculate ALL features for master_trading_feature_table
+        Calculate ALL 250+ features for master_trading_feature_table
         This is the CORE function that populates every column
+        
+        CALCULATES:
+        - Basic OHLC and volume
+        - Technical indicators (RSI, ADX, EMA, SMA, etc)
+        - Options data (OI, PCR, IV, Greeks)
+        - Market regime and volatility
+        - Support/Resistance and Pivot Points
+        - Gap analysis and patterns
+        - Global market data
+        - Time-based features
+        - Enhanced ML features
+        - Critical trading features
+        
+        Returns:
+            Dict with 250+ features or None if failed
         """
         try:
-            logger.info(f"Calculating complete features for {candle_time}")
+            logger.info("="*80)
+            logger.info(f"CALCULATING COMPLETE FEATURES FOR {candle_time}")
+            logger.info("="*80)
             
-            # 1. Fetch Nifty spot data
+            features = {}
+            
+            # ========================================
+            # STEP 1: FETCH REAL-TIME MARKET DATA
+            # ========================================
+            logger.info("Step 1: Fetching real-time market data...")
+            
+            # 1.1 Nifty spot data
             spot_data = self.fetch_nifty_spot_data()
             if not spot_data:
-                logger.warning("No spot data available")
+                logger.error("❌ No spot data available")
                 return None
             
-            # 2. Get ATM options data
             spot_price = float(spot_data['ltp'])
+            logger.info(f"✓ Nifty Spot: {spot_price:.2f}")
+
+            # Calculate pre_open_gap = (today open - prev close) / prev close * 100
+            # Cache it so it stays constant for the trading day
+            today_date = candle_time.date() if hasattr(candle_time, 'date') else datetime.now(self.ist).date()
+            if self._pre_market_done_date != today_date:
+                try:
+                    prev_close_res = self.db.execute_query(
+                        "SELECT close_price FROM nifty_daywise_data "
+                        "WHERE candle_date < CURRENT_DATE ORDER BY candle_date DESC LIMIT 1"
+                    )
+                    if prev_close_res:
+                        prev_close = float(prev_close_res[0]['close_price'])
+                        today_open = float(spot_data.get('open') or spot_price)
+                        self._pre_open_gap_today = round(
+                            (today_open - prev_close) / prev_close * 100, 4
+                        ) if prev_close else 0.0
+                    else:
+                        self._pre_open_gap_today = 0.0
+                except Exception as pg_err:
+                    logger.debug(f"pre_open_gap calc failed: {pg_err}")
+                    self._pre_open_gap_today = 0.0
+
+            # 1.2 ATM options data
             options_data = self.get_atm_options_data(spot_price)
+            ce_data = options_data.get('ce', {})
+            pe_data = options_data.get('pe', {})
             
-            # 3. Get historical data for indicators
-            query = """
+            # 1.3 VIX data
+            vix = self.get_vix_data()
+            logger.info(f"✓ VIX: {vix:.2f}")
+            
+            # 1.4 Global market data
+            global_data = self.get_global_market_data()
+            logger.info(f"✓ Global data fetched")
+            
+            # ========================================
+            # STEP 2: GET HISTORICAL DATA
+            # ========================================
+            logger.info("Step 2: Loading historical data...")
+            
+            # Get last 100 candles for indicators
+            historical_query = """
                 SELECT * FROM nifty_3m_candle 
                 WHERE candle_time <= %s
                 ORDER BY candle_time DESC
                 LIMIT 100
             """
             historical_df = self.db.read_sql(
-                query.replace('%s', f"'{candle_time}'")
+                historical_query.replace('%s', f"'{candle_time}'")
             )
             
-            # Calculate indicators if we have history
-            if not historical_df.empty:
-                historical_df = historical_df.sort_values('candle_time')
-                historical_df = self.calculate_technical_indicators(historical_df)
-                latest_indicators = historical_df.iloc[-1].to_dict()
-            else:
-                latest_indicators = {}
+            if historical_df.empty:
+                logger.error("❌ No historical data available")
+                return None
             
-            # 4. Time features
-            time_features = self.calculate_time_features(candle_time)
+            historical_df = historical_df.sort_values('candle_time')
+            logger.info(f"✓ Loaded {len(historical_df)} historical candles")
             
-            # 5. VIX and volatility regime
-            vix = self.get_vix_data()
-            vol_regime, vol_percentile = self.calculate_volatility_regime(vix)
+            # ========================================
+            # STEP 3: GET INTRADAY DATA (TODAY)
+            # ========================================
+            logger.info("Step 3: Loading today's intraday data...")
             
-            # 6. Market regime
-            market_regime = self.calculate_market_regime(historical_df) if not historical_df.empty else {}
+            intraday_query = """
+                SELECT * FROM nifty_3m_candle
+                WHERE DATE(candle_time) = CURRENT_DATE
+                ORDER BY candle_time ASC
+            """
+            intraday_df = self.db.read_sql(intraday_query)
             
-            # 7. Order flow features
-            order_flow = self.calculate_order_flow_features(spot_data)
+            # If no intraday data yet (first candle of day), use recent historical
+            if intraday_df.empty:
+                logger.warning("⚠️ No intraday data yet (first candle), using historical")
+                intraday_df = historical_df.tail(50).copy()
             
-            # 8. Global market data
-            global_data = self.get_global_market_data()
+            logger.info(f"✓ Loaded {len(intraday_df)} intraday candles")
             
-            # 9. Options metrics
-            ce_data = options_data.get('ce', {})
-            pe_data = options_data.get('pe', {})
+            # ========================================
+            # STEP 4: CALCULATE TECHNICAL INDICATORS
+            # ========================================
+            logger.info("Step 4: Calculating technical indicators...")
+            
+            historical_df = self.calculate_technical_indicators(historical_df)
+            latest_indicators = historical_df.iloc[-1].to_dict()
+            logger.info(f"✓ Calculated technical indicators")
+            
+            # ========================================
+            # STEP 5: CALCULATE OPTIONS METRICS
+            # ========================================
+            logger.info("Step 5: Calculating options metrics...")
             
             ce_oi = ce_data.get('oi', 0) or 0
             pe_oi = pe_data.get('oi', 0) or 0
             total_oi = ce_oi + pe_oi
             pcr = (pe_oi / ce_oi) if ce_oi > 0 else 1.0
             
-            # 10. Assemble COMPLETE feature dictionary
-            # This populates ALL 150+ columns in master_trading_feature_table
+            logger.info(f"✓ PCR: {pcr:.3f}, Total OI: {total_oi:,}")
+            
+            # ========================================
+            # STEP 6: CALCULATE TIME FEATURES
+            # ========================================
+            logger.info("Step 6: Calculating time features...")
+            
+            time_features = self.calculate_time_features(candle_time)
+            
+            # ========================================
+            # STEP 7: CALCULATE VOLATILITY REGIME
+            # ========================================
+            logger.info("Step 7: Calculating volatility regime...")
+            
+            vol_regime, vol_percentile = self.calculate_volatility_regime(vix)
+            logger.info(f"✓ Volatility Regime: {vol_regime} ({vol_percentile:.1f}th percentile)")
+            
+            # ========================================
+            # STEP 8: CALCULATE MARKET REGIME
+            # ========================================
+            logger.info("Step 8: Calculating market regime...")
+            
+            market_regime = self.calculate_market_regime(historical_df)
+            logger.info(f"✓ Market Regime: {market_regime.get('market_regime', 'unknown')}")
+            
+            # ========================================
+            # STEP 9: CALCULATE ORDER FLOW
+            # ========================================
+            logger.info("Step 9: Calculating order flow...")
+            
+            order_flow = self.calculate_order_flow_features(spot_data)
+            
+            # ========================================
+            # STEP 10: ASSEMBLE BASIC FEATURES
+            # ========================================
+            logger.info("Step 10: Assembling basic features...")
+            
             features = {
-                # Timestamp
+                # ==================== TIMESTAMP ====================
                 'candle_time': candle_time,
                 
-                # Basic OHLC
-                'open_price': spot_data.get('open'),
-                'high_price': spot_data.get('high'),
-                'low_price': spot_data.get('low'),
-                'close_price': spot_data.get('close'),
-                'volume': spot_data.get('volume'),
-                'vwap': latest_indicators.get('vwap'),
+                # ==================== BASIC OHLC ====================
+                'open_price': self.safe_float(spot_data.get('open')),
+                'high_price': self.safe_float(spot_data.get('high')),
+                'low_price': self.safe_float(spot_data.get('low')),
+                'close_price': self.safe_float(spot_price),
+                'volume': self.safe_int(spot_data.get('volume')),
+                'vwap': self.safe_float(latest_indicators.get('vwap')),
                 
-                # Technical Indicators
-                'rsi_14': latest_indicators.get('rsi_14'),
-                'adx_14': latest_indicators.get('adx_14'),
-                'atr_14': latest_indicators.get('atr_14'),
-                'supertrend_value': latest_indicators.get('supertrend_value'),
-                'ema_5': latest_indicators.get('ema_5'),
-                'ema_20': latest_indicators.get('ema_20'),
-                'ema_50': latest_indicators.get('ema_50'),
-                'ma_8': latest_indicators.get('ma_8'),
-                'ma_21': latest_indicators.get('ma_21'),
+                # ==================== TECHNICAL INDICATORS ====================
+                'rsi_14': self.safe_float(latest_indicators.get('rsi_14')),
+                'adx_14': self.safe_float(latest_indicators.get('adx_14')),
+                'atr_14': self.safe_float(latest_indicators.get('atr_14')),
+                'supertrend_value': self.safe_float(latest_indicators.get('supertrend_value')),
+                'ema_5': self.safe_float(latest_indicators.get('ema_5')),
+                'ema_20': self.safe_float(latest_indicators.get('ema_20')),
+                'ema_50': self.safe_float(latest_indicators.get('ema_50')),
+                'ma_8': self.safe_float(latest_indicators.get('ma_8')),
+                'ma_21': self.safe_float(latest_indicators.get('ma_21')),
+                'macd': self.safe_float(latest_indicators.get('macd')),
+                'macd_signal': self.safe_float(latest_indicators.get('macd_signal')),
+                'macd_histogram': self.safe_float(latest_indicators.get('macd_histogram')),
                 
-                # Intraday Features
-                'day_open': spot_data.get('open'),
-                'day_high': spot_data.get('high'),
-                'day_low': spot_data.get('low'),
-                'day_close': spot_data.get('close'),
-                'close_return': latest_indicators.get('close_return'),
-                'candle_body': latest_indicators.get('candle_body'),
-                'candle_wick': latest_indicators.get('candle_wick'),
+                # ==================== INTRADAY FEATURES ====================
+                'day_open': self.safe_float(intraday_df.iloc[0]['open_price'] if not intraday_df.empty else spot_data.get('open')),
+                'day_high': self.safe_float(intraday_df['high_price'].max() if not intraday_df.empty else spot_data.get('high')),
+                'day_low': self.safe_float(intraday_df['low_price'].min() if not intraday_df.empty else spot_data.get('low')),
+                'day_close': self.safe_float(spot_price),
+                'close_return': self.safe_float(latest_indicators.get('close_return')),
+                'candle_body': self.safe_float(latest_indicators.get('candle_body')),
+                'candle_wick': self.safe_float(latest_indicators.get('candle_wick')),
                 
-                # Lag Features
-                'lag_close_1': latest_indicators.get('lag_close_1'),
-                'lag_close_2': latest_indicators.get('lag_close_2'),
-                'lag_close_3': latest_indicators.get('lag_close_3'),
+                # ==================== LAG FEATURES ====================
+                'lag_close_1': self.safe_float(latest_indicators.get('lag_close_1')),
+                'lag_close_2': self.safe_float(latest_indicators.get('lag_close_2')),
+                'lag_close_3': self.safe_float(latest_indicators.get('lag_close_3')),
                 
-                # Volatility Features
-                'rolling_vol_5': latest_indicators.get('rolling_vol_5'),
-                'rolling_vol_10': latest_indicators.get('rolling_vol_10'),
-                'rolling_vol_20': latest_indicators.get('rolling_vol_20'),
-                'rolling_corr_price_volume': latest_indicators.get('rolling_corr_price_volume'),
-                'rolling_corr_price_oi': self.safe_float(0.5),  # Calculate from OI data
-                'price_range': latest_indicators.get('price_range'),
-                'atr_percent': latest_indicators.get('atr_percent'),
+                # ==================== VOLATILITY FEATURES ====================
+                'rolling_vol_5': self.safe_float(latest_indicators.get('rolling_vol_5')),
+                'rolling_vol_10': self.safe_float(latest_indicators.get('rolling_vol_10')),
+                'rolling_vol_20': self.safe_float(latest_indicators.get('rolling_vol_20')),
+                'rolling_corr_price_volume': self.safe_float(latest_indicators.get('rolling_corr_price_volume')),
+                'rolling_corr_price_oi': self.safe_float(0.5),
+                'price_range': self.safe_float(latest_indicators.get('price_range')),
+                'atr_percent': self.safe_float(latest_indicators.get('atr_percent')),
                 
-                # Options OI Features
+                # ==================== OPTIONS OI FEATURES ====================
                 'oi_ce': self.safe_int(ce_oi),
                 'oi_pe': self.safe_int(pe_oi),
-                'oi_change_ce': self.safe_int(0),  # Need previous value
-                'oi_change_pe': self.safe_int(0),
+                'oi_change_ce': self.safe_int(ce_data.get('oi_change', 0)),
+                'oi_change_pe': self.safe_int(pe_data.get('oi_change', 0)),
                 'oi_percent_change_ce': self.safe_float(0.0),
                 'oi_percent_change_pe': self.safe_float(0.0),
                 'oi_momentum_ce': self.safe_float(0.0),
@@ -612,88 +801,88 @@ class RealTimeDataPipeline:
                 'oi_skewness': self.safe_float((pe_oi - ce_oi) / total_oi if total_oi > 0 else 0),
                 'total_oi': self.safe_int(total_oi),
                 
-                # PCR Features
+                # ==================== PCR FEATURES ====================
                 'pcr': self.safe_float(pcr),
-                'change_in_pcr': self.safe_float(0.0),  # Need previous value
-                'max_oi_strike_ce': options_data.get('strike'),
-                'max_oi_strike_pe': options_data.get('strike'),
+                'change_in_pcr': self.safe_float(0.0),
+                'max_oi_strike_ce': self.safe_float(options_data.get('strike')),
+                'max_oi_strike_pe': self.safe_float(options_data.get('strike')),
                 
-                # IV Features (placeholder - calculate from options pricing)
-                'iv_ce': self.safe_float(20.0),
-                'iv_pe': self.safe_float(20.0),
+                # ==================== IV FEATURES ====================
+                'iv_ce': self.safe_float(ce_data.get('iv', 20.0)),
+                'iv_pe': self.safe_float(pe_data.get('iv', 20.0)),
                 'iv_change_ce': self.safe_float(0.0),
                 'iv_change_pe': self.safe_float(0.0),
                 'iv_skewness': self.safe_float(0.0),
                 
-                # Greeks (placeholder - calculate using Black-Scholes)
-                'delta_ce': self.safe_float(0.5),
-                'delta_pe': self.safe_float(-0.5),
-                'gamma_ce': self.safe_float(0.01),
-                'gamma_pe': self.safe_float(0.01),
-                'theta_ce': self.safe_float(-10.0),
-                'theta_pe': self.safe_float(-10.0),
-                'vega_ce': self.safe_float(15.0),
-                'vega_pe': self.safe_float(15.0),
+                # ==================== GREEKS ====================
+                'delta_ce': self.safe_float(ce_data.get('delta', 0.5)),
+                'delta_pe': self.safe_float(pe_data.get('delta', -0.5)),
+                'gamma_ce': self.safe_float(ce_data.get('gamma', 0.01)),
+                'gamma_pe': self.safe_float(pe_data.get('gamma', 0.01)),
+                'theta_ce': self.safe_float(ce_data.get('theta', -10.0)),
+                'theta_pe': self.safe_float(pe_data.get('theta', -10.0)),
+                'vega_ce': self.safe_float(ce_data.get('vega', 15.0)),
+                'vega_pe': self.safe_float(pe_data.get('vega', 15.0)),
                 
-                # Strike & Premium
-                'strike_price': options_data.get('strike'),
-                'ltp_ce': ce_data.get('ltp'),
-                'ltp_pe': pe_data.get('ltp'),
-                'volume_ce': ce_data.get('volume'),
-                'volume_pe': pe_data.get('volume'),
-                'vwap_ce': ce_data.get('ltp'),  # Approx
-                'vwap_pe': pe_data.get('ltp'),
+                # ==================== STRIKE & PREMIUM ====================
+                'strike_price': self.safe_float(options_data.get('strike')),
+                'ltp_ce': self.safe_float(ce_data.get('ltp')),
+                'ltp_pe': self.safe_float(pe_data.get('ltp')),
+                'volume_ce': self.safe_int(ce_data.get('volume')),
+                'volume_pe': self.safe_int(pe_data.get('volume')),
+                'vwap_ce': self.safe_float(ce_data.get('ltp')),
+                'vwap_pe': self.safe_float(pe_data.get('ltp')),
                 
-                # Order Flow
+                # ==================== ORDER FLOW ====================
                 **order_flow,
                 
-                # Market Breadth (placeholder - integrate actual data)
+                # ==================== MARKET BREADTH ====================
                 'advance_decline_ratio': self.safe_float(1.1),
                 'market_breadth_score': self.safe_float(55.0),
-                'nifty_trend_strength': market_regime.get('trend_strength_score'),
+                'nifty_trend_strength': self.safe_float(market_regime.get('trend_strength_score')),
                 'intraday_volatility': self.safe_float(1.5),
-                'realized_volatility_5': latest_indicators.get('rolling_vol_5'),
-                'realized_volatility_15': latest_indicators.get('rolling_vol_10'),
+                'realized_volatility_5': self.safe_float(latest_indicators.get('rolling_vol_5')),
+                'realized_volatility_15': self.safe_float(latest_indicators.get('rolling_vol_10')),
                 
-                # Volatility Regime
+                # ==================== VOLATILITY REGIME ====================
                 'volatility_percentile': self.safe_float(vol_percentile),
                 'volatility_regime': vol_regime,
                 'regime_change_flag': self.safe_bool(False),
                 
-                # Market Regime
+                # ==================== MARKET REGIME ====================
                 **market_regime,
                 
-                # Global Markets
+                # ==================== GLOBAL MARKETS ====================
                 **global_data,
                 
-                # Pre-Market & Sentiment
-                'sgx_return': self.safe_float(0.0),
-                'gap_up_down_percent': self.safe_float(0.0),
-                'predicted_open_price': spot_data.get('open'),
-                'predicted_trend': 'NEUTRAL',
+                # ==================== PRE-MARKET & SENTIMENT ====================
+                'sgx_return': self.safe_float(self._pre_open_gap_today),
+                'gap_up_down_percent': self.safe_float(self._pre_open_gap_today),
+                'predicted_open_price': self.safe_float(spot_data.get('open')),
+                'predicted_trend': 'UP' if self._pre_open_gap_today > 0 else ('DOWN' if self._pre_open_gap_today < 0 else 'NEUTRAL'),
                 'news_sentiment_score': self.safe_float(50.0),
                 'volatility_impact_score': self.safe_float(50.0),
                 'macro_event_impact': self.safe_float(0.0),
                 'unexpected_news_impact': self.safe_float(0.0),
                 
-                # Time Features
+                # ==================== TIME FEATURES ====================
                 **time_features,
                 'days_to_expiry': self.safe_int(
                     (options_data.get('expiry') - candle_time.date()).days 
                     if options_data.get('expiry') else 0
                 ),
                 
-                # VIX & Volatility Metrics
+                # ==================== VIX & VOLATILITY METRICS ====================
                 'vix_index': self.safe_float(vix),
                 'volatility_zscore': self.safe_float(0.0),
                 'atr_percentile': self.safe_float(50.0),
                 'vix_percentile': self.safe_float(vol_percentile),
                 
-                # Feature Drift
+                # ==================== FEATURE DRIFT ====================
                 'feature_drift_score': self.safe_float(0.0),
                 'drift_flag': self.safe_bool(False),
                 
-                # Risk & Position Sizing (calculated by strategy)
+                # ==================== RISK & POSITION SIZING ====================
                 'capital_available': self.safe_float(config.trading.default_capital),
                 'risk_per_trade_percent': self.safe_float(config.trading.max_risk_per_trade),
                 'volatility_adjustment_factor': self.safe_float(1.0),
@@ -703,7 +892,7 @@ class RealTimeDataPipeline:
                 'margin_required': self.safe_float(0.0),
                 'leverage_used': self.safe_float(1.0),
                 
-                # Portfolio Greeks (calculated from positions)
+                # ==================== PORTFOLIO GREEKS ====================
                 'net_delta': self.safe_float(0.0),
                 'net_gamma': self.safe_float(0.0),
                 'net_theta': self.safe_float(0.0),
@@ -712,7 +901,7 @@ class RealTimeDataPipeline:
                 'margin_available': self.safe_float(config.trading.default_capital),
                 'portfolio_heat_percent': self.safe_float(0.0),
                 
-                # Model Predictions (populated by ML model)
+                # ==================== MODEL PREDICTIONS (filled by model) ====================
                 'signal_direction': None,
                 'signal_confidence': None,
                 'predicted_move_points': None,
@@ -727,66 +916,200 @@ class RealTimeDataPipeline:
                 'model_prediction': None,
                 'model_probability': None,
                 
-                # Execution Quality (populated after trade)
+                # ==================== EXECUTION QUALITY (filled after trade) ====================
                 'execution_latency_ms': None,
                 'slippage_points': None,
                 'slippage_percent': None,
                 'execution_quality_score': None,
                 
-                # Outcome (populated after trade closes)
+                # ==================== OUTCOME (filled after trade closes) ====================
                 'trade_outcome': None,
                 'pnl_points': None,
                 'pnl_percent': None,
                 'max_favourable_excursion': None,
                 'max_adverse_excursion': None,
                 
-                # Error Analysis (populated after trade)
+                # ==================== ERROR ANALYSIS (filled after trade) ====================
                 'prediction_correct': None,
                 'error_type': None,
                 'regime_change_flag_exit': None,
                 'retrain_trigger': self.safe_bool(False),
             }
             
-            # Convert all values to proper types
-            for key, value in features.items():
-                if value is None:
-                    continue
-                if isinstance(value, (int, np.integer)):
-                    features[key] = int(value)
-                elif isinstance(value, (float, np.floating)):
-                    if pd.isna(value) or np.isinf(value):
-                        features[key] = None
-                    else:
-                        features[key] = float(value)
-                elif isinstance(value, Decimal):
-                    features[key] = float(value)
+            logger.info(f"✓ Assembled {len(features)} basic features")
             
-            logger.info(f"✓ Calculated {len(features)} features")
-            return features
+            # ========================================
+            # STEP 11: CALCULATE ENHANCED FEATURES
+            # ========================================
+            logger.info("Step 11: Calculating enhanced features...")
+            
+            try:
+                enhanced_features = self.feature_calculator.calculate_all_enhanced_features(
+                    candle_time=candle_time,
+                    current_price=spot_price,
+                    symbol='NIFTY'
+                )
+                
+                # Merge enhanced features
+                features.update(enhanced_features)
+                logger.info(f"✓ Calculated {len(enhanced_features)} enhanced features")
+                
+            except Exception as e:
+                logger.warning(f"⚠️ Enhanced features calculation failed: {e}")
+                # Continue without enhanced features
+        
+            # ========================================
+            # STEP 12: CALCULATE CRITICAL FEATURES
+            # ========================================
+            logger.info("Step 12: Calculating CRITICAL features (MA, Pivots, S/R, Gaps)...")
+        except Exception as e:
+            logger.warning(f"⚠️ Feature assembly failed: {e}")
+
+        # Guard: if outer try failed before assembling features, abort
+        if not features:
+            return None
+
+        try:
+            current_candle = {
+                'open': self.safe_float(spot_data.get('open')),
+                'high': self.safe_float(spot_data.get('high')),
+                'low': self.safe_float(spot_data.get('low')),
+                'close': self.safe_float(spot_price)
+            }
+            
+            critical_features = self.critical_calculator.calculate_all_critical_features(
+                current_candle=current_candle,
+                historical_data=historical_df,
+                intraday_data=intraday_df
+            )
+            
+            # Merge critical features
+            features.update(critical_features)
+            logger.info(f"✓ Calculated {len(critical_features)} CRITICAL features")
             
         except Exception as e:
-            logger.error(f"Failed to calculate complete features: {e}", exc_info=True)
-            return None
-    
+            logger.warning(f"⚠️ Critical features calculation failed: {e}")
+            # Continue without critical features
+        
+        # ========================================
+        # STEP 13: DATA TYPE VALIDATION
+        # ========================================
+        logger.info("Step 13: Validating data types...")
+        
+        # Convert all values to proper types and handle NaN/Inf
+        for key, value in features.items():
+            if value is None:
+                continue
+            
+            if isinstance(value, (int, np.integer)):
+                features[key] = int(value)
+            elif isinstance(value, (float, np.floating)):
+                if pd.isna(value) or np.isinf(value):
+                    features[key] = None
+                else:
+                    features[key] = float(value)
+            elif isinstance(value, Decimal):
+                features[key] = float(value)
+            elif isinstance(value, datetime):
+                features[key] = value
+            elif isinstance(value, bool):
+                features[key] = bool(value)
+            # Keep strings as-is
+        
+        # ========================================
+        # FINAL SUMMARY
+        # ========================================
+        total_features = len([v for v in features.values() if v is not None])
+        logger.info("="*80)
+        logger.info(f"✓ FEATURE CALCULATION COMPLETE")
+        logger.info(f"✓ TOTAL FEATURES: {len(features)} columns")
+        logger.info(f"✓ POPULATED FEATURES: {total_features} values")
+        logger.info(f"✓ NULL FEATURES: {len(features) - total_features} values")
+        logger.info("="*80)
+        
+        return features
+
     def save_to_master_feature_table(self, features: Dict):
-        """Save complete features to master table"""
+        """Save complete features to master table, filtering only valid columns."""
         try:
             if not features:
                 return
-            
-            # Create DataFrame
-            df = pd.DataFrame([features])
-            
-            # Upsert to database
+
+            # Lazily cache actual master table column names to avoid inserting
+            # columns that don't exist (e.g. from critical/enhanced extras)
+            if not hasattr(self, '_master_columns') or not self._master_columns:
+                cols_res = self.db.execute_query(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema='public' AND table_name='master_trading_feature_table'"
+                )
+                self._master_columns = {r['column_name'] for r in cols_res}
+
+            # Filter features to only columns that exist in the master table
+            filtered = {k: v for k, v in features.items() if k in self._master_columns}
+
+            if not filtered:
+                logger.warning("No matching columns found in master_trading_feature_table")
+                return
+
+            df = pd.DataFrame([filtered])
             self.db.upsert('master_trading_feature_table', df, ['candle_time'])
-            
-            logger.info(f"✓ Saved features to master table for {features['candle_time']}")
-            
+            logger.info(f"✓ Saved {len(filtered)} columns to master table for {features.get('candle_time')}")
+
         except Exception as e:
             logger.error(f"Failed to save to master table: {e}")
-    
+    def update_corporate_events(self):
+        """
+        Update corporate events table
+        Runs once per day (not every 3 minutes)
+        """
+        try:
+            # Only update once per day
+            now = datetime.now(self.ist)
+            if self.last_events_update:
+                hours_since_update = (now - self.last_events_update).total_seconds() / 3600
+                if hours_since_update < 24:
+                    logger.debug("Corporate events updated recently, skipping")
+                    return
+            
+            logger.info("Updating corporate events...")
+            
+            # Fetch upcoming events (next 60 days)
+            events = self.events_fetcher.fetch_upcoming_events(days_ahead=60)
+            
+            if not events:
+                logger.warning("No corporate events fetched")
+                return
+            
+            # Convert to DataFrame
+            df_events = pd.DataFrame(events)
+            
+            # Insert/Update in database
+            for _, event in df_events.iterrows():
+                query = """
+                    INSERT INTO nifty_corporate_events 
+                    (event_date, symbol, event_type, description, dividend_amount, source)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT DO NOTHING
+                """
+                self.db.execute_update(query, (
+                    event['event_date'],
+                    event['symbol'],
+                    event['event_type'],
+                    event['description'],
+                    event.get('dividend_amount'),
+                    event['source']
+                ))
+            
+            self.last_events_update = now
+            logger.info(f"✓ Updated {len(events)} corporate events")
+            
+        except Exception as e:
+            logger.error(f"Failed to update corporate events: {e}")
     def run_3minute_cycle(self):
+
         """Run one 3-minute data collection cycle"""
+        # Update corporate events (once per day)
+        self.update_corporate_events()
         try:
             if not self.is_market_open():
                 logger.info("Market is closed")
@@ -805,22 +1128,117 @@ class RealTimeDataPipeline:
             features = self.calculate_complete_features(candle_time)
             
             if features:
-                # Save to master feature table
+                # Save to master feature table (excludes nifty_3m-only columns)
                 self.save_to_master_feature_table(features)
-                
-                # Also save to nifty_3m_candle (basic OHLC)
-                basic_candle = {
-                    'candle_time': features['candle_time'],
-                    'open_price': features['open_price'],
-                    'high_price': features['high_price'],
-                    'low_price': features['low_price'],
-                    'close_price': features['close_price'],
-                    'volume': features['volume'],
-                    'vix_index': features['vix_index'],
+
+                # Build full nifty_3m_candle row — ALL columns from schema
+                # Calculate std_oi_5 (std dev of total_oi over last 5 candles)
+                std_oi_5 = None
+                try:
+                    oi_res = self.db.execute_query(
+                        "SELECT total_oi FROM nifty_3m_candle "
+                        "WHERE total_oi IS NOT NULL ORDER BY candle_time DESC LIMIT 5"
+                    )
+                    if oi_res and len(oi_res) >= 2:
+                        oi_vals = [float(r['total_oi']) for r in oi_res]
+                        std_oi_5 = round(float(np.std(oi_vals)), 2)
+                except Exception:
+                    pass
+
+                full_candle = {
+                    # Core OHLCV
+                    'candle_time':   features['candle_time'],
+                    'open_price':    features.get('open_price'),
+                    'high_price':    features.get('high_price'),
+                    'low_price':     features.get('low_price'),
+                    'close_price':   features.get('close_price'),
+                    'volume':        features.get('volume'),
+                    # Moving averages
+                    'ma_8':          features.get('ma_8'),
+                    'ma_21':         features.get('ma_21'),
+                    # Intraday extremes
+                    'day_open':      features.get('day_open'),
+                    'day_high':      features.get('day_high'),
+                    'day_low':       features.get('day_low'),
+                    'day_close':     features.get('day_close'),
+                    # Options OI
+                    'oi_ce':         features.get('oi_ce'),
+                    'oi_pe':         features.get('oi_pe'),
+                    'oi_change_ce':  features.get('oi_change_ce'),
+                    'oi_change_pe':  features.get('oi_change_pe'),
+                    'oi_percent_change_ce': features.get('oi_percent_change_ce'),
+                    'oi_percent_change_pe': features.get('oi_percent_change_pe'),
+                    # IV
+                    'iv_ce':         features.get('iv_ce'),
+                    'iv_pe':         features.get('iv_pe'),
+                    'iv_change_ce':  features.get('iv_change_ce'),
+                    'iv_change_pe':  features.get('iv_change_pe'),
+                    # Strike & premium
+                    'strike_price':  features.get('strike_price'),
+                    'ltp_ce':        features.get('ltp_ce'),
+                    'ltp_pe':        features.get('ltp_pe'),
+                    # Technical indicators
+                    'vwap':          features.get('vwap'),
+                    'rsi_14':        features.get('rsi_14'),
+                    'adx_14':        features.get('adx_14'),
+                    'atr_14':        features.get('atr_14'),
+                    'supertrend_value': features.get('supertrend_value'),
+                    'ema_5':         features.get('ema_5'),
+                    'ema_20':        features.get('ema_20'),
+                    'ema_50':        features.get('ema_50'),
+                    # Greeks
+                    'delta_ce':      features.get('delta_ce'),
+                    'delta_pe':      features.get('delta_pe'),
+                    'theta_ce':      features.get('theta_ce'),
+                    'theta_pe':      features.get('theta_pe'),
+                    'gamma_ce':      features.get('gamma_ce'),
+                    'gamma_pe':      features.get('gamma_pe'),
+                    'vega_ce':       features.get('vega_ce'),
+                    'vega_pe':       features.get('vega_pe'),
+                    # PCR & OI derived
+                    'total_oi':      features.get('total_oi'),
+                    'pcr':           features.get('pcr'),
+                    'change_in_pcr': features.get('change_in_pcr'),
+                    'max_oi_strike_ce': features.get('max_oi_strike_ce'),
+                    'max_oi_strike_pe': features.get('max_oi_strike_pe'),
+                    'iv_skewness':   features.get('iv_skewness'),
+                    'oi_momentum_ce':features.get('oi_momentum_ce'),
+                    'oi_momentum_pe':features.get('oi_momentum_pe'),
+                    'oi_skewness':   features.get('oi_skewness'),
+                    # Time features
+                    'day_of_week':   features.get('day_of_week'),
+                    'minutes_since_open': features.get('minutes_since_open'),
+                    'is_expiry':     features.get('is_expiry'),
+                    'time_block':    features.get('time_block'),
+                    # Gap/VIX/OI correlation
+                    'pre_open_gap':  self._pre_open_gap_today,
+                    'vix_index':     features.get('vix_index'),
+                    'rolling_corr_price_oi': features.get('rolling_corr_price_oi'),
+                    'std_oi_5':      std_oi_5,
+                    # Lag & return
+                    'lag_close_1':   features.get('lag_close_1'),
+                    'lag_close_2':   features.get('lag_close_2'),
+                    'lag_close_3':   features.get('lag_close_3'),
+                    # Volume split
+                    'buy_volume':    features.get('buy_volume'),
+                    'sell_volume':   features.get('sell_volume'),
+                    # Candle shape
+                    'close_return':  features.get('close_return'),
+                    'candle_body':   features.get('candle_body'),
+                    'candle_wick':   features.get('candle_wick'),
+                    # Rolling stats
+                    'rolling_vol_5': features.get('rolling_vol_5'),
+                    'rolling_corr_price_volume': features.get('rolling_corr_price_volume'),
                 }
-                df_candle = pd.DataFrame([basic_candle])
-                self.db.upsert('nifty_3m_candle', df_candle, ['candle_time'])
-                
+                # Drop None-only keys that are NOT NULL in schema
+                for _req in ('open_price', 'high_price', 'low_price', 'close_price'):
+                    if full_candle.get(_req) is None:
+                        logger.error(f"Missing required nifty_3m_candle column: {_req}")
+                        break
+                else:
+                    df_candle = pd.DataFrame([full_candle])
+                    self.db.upsert('nifty_3m_candle', df_candle, ['candle_time'])
+
                 logger.info("✓ 3-MINUTE CYCLE COMPLETED SUCCESSFULLY")
             else:
                 logger.warning("✗ Failed to calculate features")
@@ -829,22 +1247,272 @@ class RealTimeDataPipeline:
             
         except Exception as e:
             logger.error(f"Error in 3-minute cycle: {e}", exc_info=True)
-    
+
+    # =========================================================================
+    # PRE-MARKET CYCLE  (runs once at 09:15 IST each trading day)
+    # =========================================================================
+    def run_pre_market_cycle(self):
+        """
+        Populate pre_market_sentiment for today.
+        Called automatically at 09:15 IST via start() scheduler.
+        """
+        try:
+            today = datetime.now(self.ist).date()
+            if self._pre_market_done_date == today:
+                return   # already done for today
+
+            logger.info("=== PRE-MARKET CYCLE ===")
+
+            spot_data = self.fetch_nifty_spot_data()
+            vix       = self.get_vix_data()
+            global_d  = self.get_global_market_data()
+
+            # Previous trading day close (for gap calculation)
+            prev_res = self.db.execute_query(
+                "SELECT close_price FROM nifty_daywise_data "
+                "WHERE candle_date < CURRENT_DATE ORDER BY candle_date DESC LIMIT 1"
+            )
+            prev_close = float(prev_res[0]['close_price']) if prev_res else None
+            today_open = float(spot_data.get('open') or 0) if spot_data else None
+
+            if prev_close and today_open:
+                gap_points  = round(today_open - prev_close, 2)
+                gap_percent = round((today_open - prev_close) / prev_close * 100, 4)
+                pre_open_trend = 'GAP_UP' if gap_percent > 0.1 else ('GAP_DOWN' if gap_percent < -0.1 else 'FLAT')
+                self._pre_open_gap_today = gap_percent
+            else:
+                gap_points  = 0.0
+                gap_percent = 0.0
+                pre_open_trend = 'FLAT'
+
+            # Overnight range using yesterday's data
+            prev_day_res = self.db.execute_query(
+                "SELECT high_price, low_price FROM nifty_daywise_data "
+                "WHERE candle_date < CURRENT_DATE ORDER BY candle_date DESC LIMIT 1"
+            )
+            overnight_high  = float(prev_day_res[0]['high_price'])  if prev_day_res else today_open
+            overnight_low   = float(prev_day_res[0]['low_price'])   if prev_day_res else today_open
+            overnight_range = round(overnight_high - overnight_low, 2) if (overnight_high and overnight_low) else 0.0
+
+            upsert_q = """
+                INSERT INTO pre_market_sentiment
+                    (trade_date, sgx_nifty, sgx_return, gap_up_down_points, gap_up_down_percent,
+                     pre_open_trend, overnight_range, overnight_high, overnight_low,
+                     news_sentiment_score, predicted_open_price, predicted_trend,
+                     global_correlation_score)
+                VALUES
+                    (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (trade_date) DO UPDATE SET
+                    sgx_return            = EXCLUDED.sgx_return,
+                    gap_up_down_points    = EXCLUDED.gap_up_down_points,
+                    gap_up_down_percent   = EXCLUDED.gap_up_down_percent,
+                    pre_open_trend        = EXCLUDED.pre_open_trend,
+                    overnight_range       = EXCLUDED.overnight_range,
+                    overnight_high        = EXCLUDED.overnight_high,
+                    overnight_low         = EXCLUDED.overnight_low,
+                    predicted_open_price  = EXCLUDED.predicted_open_price,
+                    predicted_trend       = EXCLUDED.predicted_trend,
+                    global_correlation_score = EXCLUDED.global_correlation_score
+            """
+            self.db.execute_update(upsert_q, (
+                today,
+                today_open,         # sgx_nifty approximation
+                gap_percent,        # sgx_return
+                gap_points,
+                gap_percent,
+                pre_open_trend,
+                overnight_range,
+                overnight_high,
+                overnight_low,
+                50.0,               # news_sentiment_score (default)
+                today_open,
+                'UP' if gap_percent > 0 else ('DOWN' if gap_percent < 0 else 'NEUTRAL'),
+                50.0,               # global_correlation_score
+            ))
+
+            self._pre_market_done_date = today
+            logger.info(f"✓ pre_market_sentiment saved: gap={gap_percent:+.2f}% ({pre_open_trend})")
+
+        except Exception as e:
+            logger.error(f"Pre-market cycle failed: {e}", exc_info=True)
+
+    # =========================================================================
+    # END-OF-DAY CYCLE  (runs once at 15:30 IST each trading day)
+    # =========================================================================
+    def run_end_of_day_cycle(self):
+        """
+        Populate / update nifty_daywise_data for today.
+        Called automatically at 15:31 IST via start() scheduler.
+        """
+        try:
+            today = datetime.now(self.ist).date()
+            if self._eod_done_date == today:
+                return
+
+            logger.info("=== END-OF-DAY CYCLE ===")
+
+            # Aggregate today's 3-min candles into a daily row
+            day_agg = self.db.execute_query("""
+                SELECT
+                    DATE(candle_time)                         AS candle_date,
+                    (SELECT open_price FROM nifty_3m_candle
+                     WHERE DATE(candle_time) = CURRENT_DATE
+                     ORDER BY candle_time ASC  LIMIT 1)       AS open_price,
+                    MAX(high_price)                           AS high_price,
+                    MIN(low_price)                            AS low_price,
+                    (SELECT close_price FROM nifty_3m_candle
+                     WHERE DATE(candle_time) = CURRENT_DATE
+                     ORDER BY candle_time DESC LIMIT 1)       AS close_price,
+                    SUM(volume)                               AS volume,
+                    AVG(vwap)                                 AS vwap,
+                    AVG(vix_index)                            AS vix_index
+                FROM nifty_3m_candle
+                WHERE DATE(candle_time) = CURRENT_DATE
+                GROUP BY DATE(candle_time)
+            """)
+
+            if not day_agg or not day_agg[0]['open_price']:
+                logger.warning("No 3-min candles for today — skipping EOD fill")
+                return
+
+            row = day_agg[0]
+            o   = float(row['open_price'])
+            h   = float(row['high_price'])
+            l   = float(row['low_price'])
+            c   = float(row['close_price'])
+            vol = int(row['volume'] or 0)
+            vix = float(row['vix_index'] or 0)
+
+            # Previous close for return / gap
+            prev_res = self.db.execute_query(
+                "SELECT close_price FROM nifty_daywise_data "
+                "WHERE candle_date < CURRENT_DATE ORDER BY candle_date DESC LIMIT 1"
+            )
+            prev_c = float(prev_res[0]['close_price']) if prev_res else c
+
+            # Fetch last 100 daily candles for indicator computation
+            hist = self.db.read_sql(
+                "SELECT open_price,high_price,low_price,close_price,volume "
+                "FROM nifty_daywise_data ORDER BY candle_date DESC LIMIT 100"
+            )
+            hist = hist.sort_index(ascending=False).reset_index(drop=True) if not hist.empty else pd.DataFrame()
+
+            # Append today to compute rolling indicators
+            today_row = pd.DataFrame([{
+                'open_price': o, 'high_price': h, 'low_price': l,
+                'close_price': c, 'volume': vol
+            }])
+            if not hist.empty:
+                combined = pd.concat([hist, today_row], ignore_index=True)
+            else:
+                combined = today_row
+
+            combined = self.calculate_technical_indicators(combined)
+            latest   = combined.iloc[-1]
+
+            def fv(k, default=None):
+                v = latest.get(k)
+                return float(v) if v is not None and not pd.isna(v) else default
+
+            daily_return = round((c - prev_c) / prev_c * 100, 4) if prev_c else 0.0
+            pre_open_gap = round((o - prev_c) / prev_c * 100, 4) if prev_c else 0.0
+            close_gap    = round((c - prev_c) / prev_c * 100, 4) if prev_c else 0.0
+
+            vol_series = combined['volume'].astype(float)
+            volume_ma_5  = int(vol_series.rolling(5,  min_periods=1).mean().iloc[-1].round())
+            volume_ma_20 = int(vol_series.rolling(20, min_periods=1).mean().iloc[-1].round())
+
+            upsert_q = """
+                INSERT INTO nifty_daywise_data
+                    (candle_date, open_price, high_price, low_price, close_price, volume,
+                     vwap, ma_8, ma_21, ema_5, ema_20, ema_50,
+                     rsi_14, adx_14, atr_14, supertrend_value,
+                     daily_return, candle_body, candle_wick,
+                     pre_open_gap, close_gap,
+                     lag_close_1, lag_close_2, lag_close_3,
+                     day_of_week, vix_index,
+                     rolling_vol_5, rolling_vol_10, rolling_vol_20,
+                     price_range, atr_percent,
+                     volume_ma_5, volume_ma_20, rolling_corr_price_volume)
+                VALUES
+                    (%s,%s,%s,%s,%s,%s, %s,%s,%s,%s,%s,%s,
+                     %s,%s,%s,%s, %s,%s,%s, %s,%s,
+                     %s,%s,%s, %s,%s,
+                     %s,%s,%s, %s,%s, %s,%s,%s)
+                ON CONFLICT (candle_date) DO UPDATE SET
+                    high_price   = GREATEST(nifty_daywise_data.high_price,  EXCLUDED.high_price),
+                    low_price    = LEAST(nifty_daywise_data.low_price,       EXCLUDED.low_price),
+                    close_price  = EXCLUDED.close_price,
+                    volume       = EXCLUDED.volume,
+                    vwap         = EXCLUDED.vwap,
+                    ma_8         = EXCLUDED.ma_8,
+                    ma_21        = EXCLUDED.ma_21,
+                    ema_5        = EXCLUDED.ema_5,
+                    ema_20       = EXCLUDED.ema_20,
+                    ema_50       = EXCLUDED.ema_50,
+                    rsi_14       = EXCLUDED.rsi_14,
+                    adx_14       = EXCLUDED.adx_14,
+                    atr_14       = EXCLUDED.atr_14,
+                    daily_return = EXCLUDED.daily_return,
+                    candle_body  = EXCLUDED.candle_body,
+                    candle_wick  = EXCLUDED.candle_wick,
+                    rolling_vol_5  = EXCLUDED.rolling_vol_5,
+                    rolling_vol_10 = EXCLUDED.rolling_vol_10,
+                    rolling_vol_20 = EXCLUDED.rolling_vol_20,
+                    price_range    = EXCLUDED.price_range,
+                    atr_percent    = EXCLUDED.atr_percent,
+                    volume_ma_5    = EXCLUDED.volume_ma_5,
+                    volume_ma_20   = EXCLUDED.volume_ma_20,
+                    rolling_corr_price_volume = EXCLUDED.rolling_corr_price_volume
+            """
+            self.db.execute_update(upsert_q, (
+                today, o, h, l, c, vol,
+                fv('vwap', c), fv('ma_8', c), fv('ma_21', c),
+                fv('ema_5', c), fv('ema_20', c), fv('ema_50', c),
+                fv('rsi_14'), fv('adx_14'), fv('atr_14'), fv('supertrend_value'),
+                daily_return,
+                abs(c - o), (h - l) - abs(c - o),
+                pre_open_gap, close_gap,
+                fv('lag_close_1'), fv('lag_close_2'), fv('lag_close_3'),
+                datetime.now(self.ist).weekday() + 1, vix,
+                fv('rolling_vol_5'), fv('rolling_vol_10'), fv('rolling_vol_20'),
+                round(h - l, 2), fv('atr_percent'),
+                volume_ma_5, volume_ma_20, fv('rolling_corr_price_volume'),
+            ))
+
+            self._eod_done_date = today
+            logger.info(f"✓ nifty_daywise_data saved for {today}: O={o} H={h} L={l} C={c}")
+
+        except Exception as e:
+            logger.error(f"End-of-day cycle failed: {e}", exc_info=True)
+
     def start(self):
         """Start the real-time pipeline"""
         logger.info("🚀 STARTING REAL-TIME DATA PIPELINE")
         logger.info(f"Mode: {config.trading.mode}")
-        logger.info(f"Update Interval: Every 3 minutes")
+        logger.info(f"Update Interval: Every 3 minutes during market hours")
         logger.info("=" * 80)
-        
+
         self.is_running = True
-        
-        # Schedule every 3 minutes
+
+        # --- Schedule recurring jobs ---
+        # Every 3 minutes: main data-collection cycle
         schedule.every(3).minutes.do(self.run_3minute_cycle)
-        
-        # Run immediately
+
+        # Pre-market at 09:15 IST — fill pre_market_sentiment once per day
+        schedule.every().day.at("09:15").do(self.run_pre_market_cycle)
+
+        # End-of-day at 15:31 IST — aggregate and save nifty_daywise_data
+        schedule.every().day.at("15:31").do(self.run_end_of_day_cycle)
+
+        # Run pre-market cycle immediately on startup (if market just opened)
+        now_ist = datetime.now(self.ist)
+        if now_ist.hour == 9 and now_ist.minute <= 20:
+            self.run_pre_market_cycle()
+
+        # Run the first 3-min cycle right away
         self.run_3minute_cycle()
-        
+
         # Keep running
         while self.is_running:
             try:

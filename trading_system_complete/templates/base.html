@@ -46,6 +46,12 @@
             <a class="nav-link {% if '/charts' in request.url.path %}active{% endif %}" href="/charts">
                 <i class="fas fa-chart-area"></i> Live Charts
             </a>
+            <a class="nav-link {% if '/manual-data' in request.url.path %}active{% endif %}" href="/manual-data">
+                <i class="fas fa-database"></i> Market Intel
+            </a>
+            <a class="nav-link {% if '/paper-trading' in request.url.path %}active{% endif %}" href="/paper-trading">
+                <i class="fas fa-chart-line"></i> Paper Trading
+            </a>
         </nav>
         
         <div class="sidebar-footer">

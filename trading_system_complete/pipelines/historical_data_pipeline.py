@@ -41,13 +41,14 @@ class HistoricalDataPipeline:
         """
         try:
             # Get holidays from database
-            query = """
+            buffer = days + 30
+            query = f"""
                 SELECT trade_date 
                 FROM trading_calendar 
                 WHERE is_holiday = true 
-                AND trade_date >= CURRENT_DATE - INTERVAL '%s days'
+                AND trade_date >= CURRENT_DATE - INTERVAL '{buffer} days'
             """
-            holidays_df = self.db.read_sql(query, params={'days': days + 30})
+            holidays_df = self.db.read_sql(query)
             holidays = set(pd.to_datetime(holidays_df['trade_date']).dt.date) if not holidays_df.empty else set()
             
             # Generate date range
@@ -94,13 +95,26 @@ class HistoricalDataPipeline:
             # Combine all instruments
             df = pd.concat(all_instruments, ignore_index=True)
             
-            # Prepare for database
-            df_db = df[['instrument_token', 'exchange_token', 'tradingsymbol', 'name', 
+            # Prepare for database — map Zerodha field names to DB column names
+            df_db = df[['instrument_token', 'exchange_token', 'tradingsymbol', 'name',
                        'last_price', 'expiry', 'strike', 'tick_size', 'lot_size',
                        'instrument_type', 'segment', 'exchange']].copy()
-            
+
+            # Rename to match actual DB column names
+            df_db = df_db.rename(columns={
+                'expiry': 'expiry_date',
+                'strike': 'strike_price',
+            })
+            # 'symbol' is NOT NULL in DB — use tradingsymbol as its value
+            df_db['symbol'] = df_db['tradingsymbol']
+
+            # Convert expiry_date: empty strings → None, otherwise parse to date
+            df_db['expiry_date'] = df_db['expiry_date'].apply(
+                lambda x: None if (x == '' or pd.isna(x)) else (x if isinstance(x, str) else str(x))
+            )
+
             df_db['is_active'] = True
-            df_db['last_updated'] = datetime.now(self.ist)
+            df_db['updated_at'] = datetime.now(self.ist)
             
             # Upsert to database
             self.db.upsert('instrument_master', df_db, ['instrument_token'])
@@ -317,7 +331,10 @@ class HistoricalDataPipeline:
             
             # Add technical indicators
             df_db = self.add_daily_indicators(df_db)
-            
+
+            # Replace NaN/inf with None so psycopg2 can handle bigint/numeric columns
+            df_db = df_db.where(df_db.notna(), other=None)
+
             # Upsert to database
             self.db.upsert('nifty_daywise_data', df_db, ['candle_date'])
             
@@ -379,9 +396,9 @@ class HistoricalDataPipeline:
             df['price_range'] = df['high_price'] - df['low_price']
             df['atr_percent'] = (df['atr_14'] / df['close_price']) * 100
             
-            # Volume moving averages
-            df['volume_ma_5'] = df['volume'].rolling(window=5).mean()
-            df['volume_ma_20'] = df['volume'].rolling(window=20).mean()
+            # Volume moving averages — store as integer (bigint in DB)
+            df['volume_ma_5'] = df['volume'].rolling(window=5).mean().fillna(0).round().astype('int64')
+            df['volume_ma_20'] = df['volume'].rolling(window=20).mean().fillna(0).round().astype('int64')
             
             # Correlation
             df['rolling_corr_price_volume'] = df['close_price'].rolling(window=20).corr(df['volume'])
