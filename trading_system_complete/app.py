@@ -15,6 +15,7 @@ from typing import List
 import asyncio
 import json
 from datetime import datetime, timedelta, time as dtime
+from decimal import Decimal
 import sys
 import os
 
@@ -42,7 +43,7 @@ except ImportError as e:
 try:
     from routers.trading_router import router as trading_router
     from trading.realtime_engine import realtime_engine
-    from trading.signal_engine import signal_engine
+    from trading.signal_engine import signal_engine, multi_signal_engine
     from trading.paper_trading_engine import paper_engine
 except ImportError as e:
     logger.warning(f"Could not import trading modules: {e}")
@@ -98,6 +99,19 @@ class ConnectionManager:
                 pass
 
 manager = ConnectionManager()
+
+
+def _json_safe_record(row):
+    """Convert DB row values to JSON-safe primitives (handles Decimal NaN/Infinity)."""
+    out = {}
+    for key, value in dict(row).items():
+        if isinstance(value, Decimal):
+            out[key] = float(value) if value.is_finite() else None
+        elif hasattr(value, "isoformat"):
+            out[key] = value.isoformat()
+        else:
+            out[key] = value
+    return out
 
 # Global variables for pipeline control
 pipeline_status = {
@@ -280,6 +294,7 @@ async def get_corporate_events():
             LIMIT 100
         """
         events = db.execute_query(query)
+        events = [_json_safe_record(e) for e in events]
         
         return {
             "events": events,
@@ -748,6 +763,119 @@ async def get_analysis_dashboard():
         return {"status": "error", "message": str(e)}
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Model Arena API  (multi-model selection + performance)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/models/performance")
+async def get_all_model_performance():
+    """
+    Returns training metrics + paper trade stats for all 7 models.
+    Used by the Model Arena tab — model competition table.
+    """
+    try:
+        from models.daily_model_selector import daily_model_selector
+        stats = daily_model_selector.get_all_model_stats()
+        return {"status": "success", "models": stats}
+    except Exception as e:
+        logger.error(f"get_all_model_performance: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/models/today-selection")
+async def get_today_model_selection():
+    """
+    Returns today's best (model, strategy) based on paper trade history.
+    Auto-computes and stores in DB if not yet set for today.
+    """
+    try:
+        from models.daily_model_selector import daily_model_selector
+        selection = daily_model_selector.get_todays_selection()
+        return {"status": "success", "selection": selection}
+    except Exception as e:
+        logger.error(f"get_today_model_selection: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/api/models/select")
+async def set_active_model(model_name: str, strategy_name: str = None):
+    """
+    Manually set today's active model (and optionally strategy).
+    Persists to daily_model_selection table and updates in-memory engine.
+    """
+    try:
+        from models.daily_model_selector import daily_model_selector
+        from trading.signal_engine import multi_signal_engine
+
+        result = daily_model_selector.set_manual_override(model_name, strategy_name)
+        multi_signal_engine.set_active(model_name)
+
+        # Broadcast to connected clients
+        await manager.broadcast({
+            "type":       "model_selection_changed",
+            "model":      model_name,
+            "strategy":   strategy_name,
+            "timestamp":  datetime.now().isoformat(),
+        })
+        return {"status": "success", "selection": result}
+    except ValueError as e:
+        return {"status": "error", "message": str(e)}
+    except Exception as e:
+        logger.error(f"set_active_model: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/analysis/model-arena")
+async def get_model_arena_data():
+    """
+    All data needed by the Model Arena tab:
+      • today's selection
+      • all model stats (competition table)
+      • model × strategy matrix (heatmap data)
+      • day-of-week leaderboard
+    """
+    def _s(rows):
+        result = []
+        for row in (rows or []):
+            d = {}
+            for k, v in (dict(row) if not isinstance(row, dict) else row).items():
+                if hasattr(v, 'isoformat'): d[k] = v.isoformat()
+                elif hasattr(v, '__float__'): d[k] = float(v)
+                else: d[k] = v
+            result.append(d)
+        return result
+
+    try:
+        from models.daily_model_selector import daily_model_selector
+
+        today_sel  = daily_model_selector.get_todays_selection()
+        model_stats = daily_model_selector.get_all_model_stats()
+        strategy_matrix = daily_model_selector.get_model_strategy_matrix()
+        dow_leaders     = daily_model_selector.get_model_by_weekday()
+
+        # Also fetch last 30 days of daily model performance from DB
+        history = db.execute_query("""
+            SELECT trade_date, model_name, strategy_name,
+                   trades, wins, win_rate, avg_net_pnl, total_net_pnl
+            FROM model_strategy_daily_performance
+            WHERE trade_date >= CURRENT_DATE - INTERVAL '30 days'
+            ORDER BY trade_date DESC, total_net_pnl DESC
+            LIMIT 200
+        """)
+
+        return {
+            "status":           "success",
+            "today_selection":  today_sel,
+            "model_stats":      model_stats,
+            "strategy_matrix":  _s(strategy_matrix),
+            "dow_leaders":      {str(k): v for k, v in dow_leaders.items()},
+            "history":          _s(history or []),
+        }
+    except Exception as e:
+        logger.error(f"get_model_arena_data: {e}")
+        return {"status": "error", "message": str(e)}
+
+
 @app.get("/api/model/accuracy")
 async def get_model_accuracy():
     """Get model accuracy and latest predictions summary"""
@@ -770,9 +898,12 @@ async def get_model_accuracy():
 
         # Get latest model version
         version_query = """
-            SELECT model_version, accuracy_score, training_date, is_active
+            SELECT version_name AS model_version,
+                   ROUND(performance_score::numeric, 2) AS accuracy_score,
+                   training_end_date AS training_date,
+                   is_active
             FROM model_versioning_log
-            ORDER BY training_date DESC
+            ORDER BY training_end_date DESC
             LIMIT 3
         """
         versions = db.execute_query(version_query)
@@ -889,11 +1020,23 @@ async def start_pipeline(pipeline_type: str):
             
         elif pipeline_type == "paper_trading":
             # Start paper trading
+            if paper_engine:
+                paper_engine.start(mode="PAPER")
             pipeline_status['paper_trading'] = True
+            pipeline_status['live_trading'] = False
             
         elif pipeline_type == "live_trading":
             # Start live trading
+            if not zerodha_client.is_connected:
+                return {
+                    "status": "error",
+                    "message": "Zerodha not connected. Connect account before starting live trading.",
+                    "pipeline_status": pipeline_status
+                }
+            if paper_engine:
+                paper_engine.start(mode="LIVE")
             pipeline_status['live_trading'] = True
+            pipeline_status['paper_trading'] = False
         
         return {
             "status": "success",
@@ -909,6 +1052,11 @@ async def stop_pipeline(pipeline_type: str):
     try:
         if pipeline_type in pipeline_status:
             pipeline_status[pipeline_type] = False
+
+        if pipeline_type in ("paper_trading", "live_trading") and paper_engine and paper_engine.is_active:
+            paper_engine.stop()
+            pipeline_status['paper_trading'] = False
+            pipeline_status['live_trading'] = False
         
         return {
             "status": "success",
@@ -940,7 +1088,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # Live NIFTY tick from RealtimeEngine
             snap = realtime_engine.snapshot() if realtime_engine else {}
-            sig  = signal_engine.get_last()  if signal_engine  else None
+            sig = None
+            if realtime_engine and multi_signal_engine and snap.get("price", 0) > 0:
+                candles = realtime_engine.get_candles(100)
+                if candles:
+                    # Generate fresh context-aware signal on every tick.
+                    sig = multi_signal_engine.generate(candles, snap["price"])
+            if not sig and signal_engine:
+                sig = signal_engine.get_last()
 
             # Feed paper engine every tick
             paper_st = {"total_pnl": 0, "open_count": 0, "is_active": False,
@@ -991,14 +1146,48 @@ async def websocket_endpoint(websocket: WebSocket):
 # ============================================================================
 
 async def run_realtime_pipeline():
-    """Run real-time pipeline in background"""
+    """
+    Run real-time pipeline in background.
+
+    Every 3 minutes  → run_3minute_cycle()   fills nifty_3m_candle + master_trading_feature_table
+    Once at 09:15 IST → run_pre_market_cycle()  fills pre_market_sentiment
+    Once at 15:31 IST → run_end_of_day_cycle()  fills nifty_daywise_data
+    """
     try:
+        import pytz as _pytz
         from pipelines.realtime_data_pipeline import RealTimeDataPipeline
         pipeline = RealTimeDataPipeline()
-        # Run cycles while active
+        _ist = _pytz.timezone('Asia/Kolkata')
+        _pre_market_fired_date = None   # tracks last date pre_market_cycle was fired
+        _eod_fired_date        = None   # tracks last date eod_cycle was fired
+
         while pipeline_status['realtime']:
+            now_ist = datetime.now(_ist)
+            today   = now_ist.date()
+            h, m    = now_ist.hour, now_ist.minute
+
+            # ── Pre-market (09:15 IST): fire once per day as soon as time >= 09:15
+            if (h > 9 or (h == 9 and m >= 15)) and _pre_market_fired_date != today:
+                try:
+                    logger.info("⏰ Firing pre_market_cycle (09:15 IST)")
+                    pipeline.run_pre_market_cycle()
+                    _pre_market_fired_date = today
+                except Exception as _pm_err:
+                    logger.error(f"Pre-market cycle error: {_pm_err}")
+
+            # ── End-of-day (15:31 IST): fire once per day as soon as time >= 15:31
+            if (h > 15 or (h == 15 and m >= 31)) and _eod_fired_date != today:
+                try:
+                    logger.info("⏰ Firing end_of_day_cycle (15:31 IST)")
+                    pipeline.run_end_of_day_cycle()
+                    _eod_fired_date = today
+                except Exception as _eod_err:
+                    logger.error(f"EOD cycle error: {_eod_err}")
+
+            # ── 3-min candle + master feature table
             pipeline.run_3minute_cycle()
             await asyncio.sleep(180)  # 3 minutes
+
     except Exception as e:
         logger.error(f"Real-time pipeline error: {e}")
 
@@ -1014,8 +1203,8 @@ async def run_historical_pipeline():
 async def run_feature_calculation():
     """Run feature calculation in background"""
     try:
-        from utils.master_feature_updater import MasterFeatureUpdater
-        updater = MasterFeatureUpdater()
+        from utils.master_feature_updater import MasterFeatureTableUpdater
+        updater = MasterFeatureTableUpdater()
         updated = updater.update_records_with_new_features(batch_size=200)
         logger.info(f"Feature calculation complete: {updated} rows updated")
         await manager.broadcast({
@@ -1063,8 +1252,11 @@ async def run_model_training(sessions: int = 63):
 
         # ── blocking training — runs in thread so it doesn't block the event loop
         def _train():
-            X, y = trainer.load_and_prepare_data(sessions=sessions)
-            best  = trainer.train_all_models(X, y)
+            raw_df = trainer.db.read_sql(
+                "SELECT * FROM master_trading_feature_table ORDER BY candle_time"
+            )
+            X, y  = trainer.load_and_prepare_data(sessions=sessions)
+            best  = trainer.train_all_models(X, y, raw_df=raw_df)
             saved = trainer.save_all_models()
             return best, saved
 
@@ -1143,6 +1335,199 @@ async def run_eod_analysis_scheduler():
 
 
 # ============================================================================
+# INTRADAY TRAINING  (auto-scheduler + manual API)
+# ============================================================================
+
+async def run_intraday_training(session_type: str,
+                                 broadcast_progress: bool = True) -> dict:
+    """
+    Run ONE intraday training pass for `session_type` in a thread pool
+    (non-blocking for the FastAPI event loop).
+    Broadcasts websocket events on start / completion / error.
+    """
+    if broadcast_progress:
+        await manager.broadcast({
+            "type":         "intraday_training_start",
+            "session_type": session_type,
+            "message":      f"Starting {session_type} intraday training…",
+            "timestamp":    datetime.now().isoformat(),
+        })
+
+    def _cb(stage: str, msg: str, pct: int):
+        try:
+            loop = asyncio.get_event_loop()
+            coro = manager.broadcast({
+                "type":    "intraday_training_progress",
+                "stage":   stage,
+                "message": msg,
+                "pct":     pct,
+                "session_type": session_type,
+            })
+            if loop.is_running():
+                loop.call_soon_threadsafe(loop.create_task, coro)
+        except Exception:
+            pass
+
+    def _sync():
+        from models.intraday_trainer import IntradayTrainer
+        trainer = IntradayTrainer(progress_callback=_cb)
+        return trainer.train_session(session_type)
+
+    try:
+        result = await asyncio.get_event_loop().run_in_executor(None, _sync)
+        if broadcast_progress:
+            await manager.broadcast({
+                "type":         "intraday_training_complete",
+                "session_type": session_type,
+                "result":       result,
+                "timestamp":    datetime.now().isoformat(),
+            })
+        return result
+    except Exception as e:
+        logger.error(f"run_intraday_training({session_type}): {e}")
+        if broadcast_progress:
+            await manager.broadcast({
+                "type":         "intraday_training_error",
+                "session_type": session_type,
+                "message":      str(e),
+                "timestamp":    datetime.now().isoformat(),
+            })
+        return {"trained": False, "reason": str(e)}
+
+
+async def run_intraday_scheduler():
+    """
+    Background scheduler — fires intraday training at fixed IST times.
+
+    Schedule (Mon–Fri only, skips weekends):
+      12:00 IST → MORNING   session (09:15–12:00 data)
+      15:31 IST → AFTERNOON session (12:00–15:30 data)
+
+    Each trigger respects the MAX_USES fingerprint guard:
+    if the window is already exhausted, training is silently skipped.
+    """
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo('Asia/Kolkata')
+    _fired_today: set = set()   # tracks which sessions fired today
+
+    while True:
+        await asyncio.sleep(60)          # wake every minute
+        try:
+            now  = datetime.now(IST)
+            h, m = now.hour, now.minute
+            day  = now.date()
+
+            # Reset daily fired-set at midnight
+            if not _fired_today or min(_fired_today, default=day) < day:
+                _fired_today = set()
+
+            # Only on Mon–Fri (weekday 0–4)
+            if now.weekday() >= 5:
+                continue
+
+            key_morning   = (day, 'MORNING')
+            key_afternoon = (day, 'AFTERNOON')
+
+            # MORNING trigger: 12:00
+            if h == 12 and m == 0 and key_morning not in _fired_today:
+                _fired_today.add(key_morning)
+                logger.info("INTRADAY SCHEDULER: 12:00 IST — triggering MORNING training")
+                asyncio.create_task(run_intraday_training('MORNING'))
+
+            # AFTERNOON trigger: 15:31
+            if h == 15 and m == 31 and key_afternoon not in _fired_today:
+                _fired_today.add(key_afternoon)
+                logger.info("INTRADAY SCHEDULER: 15:31 IST — triggering AFTERNOON training")
+                asyncio.create_task(run_intraday_training('AFTERNOON'))
+
+        except Exception as _exc:
+            logger.error(f"intraday scheduler error: {_exc}")
+
+
+@app.get("/api/training/sessions")
+async def get_training_sessions():
+    """
+    Return today's intraday training session status (all 3 sessions).
+    Used by the Model Arena → Training Engine card.
+    """
+    try:
+        from models.intraday_trainer import intraday_trainer
+        status  = intraday_trainer.get_today_status()
+        history = intraday_trainer.get_history(days=7)
+
+        # Serialise any non-JSON-safe types
+        def _clean(obj):
+            if hasattr(obj, 'isoformat'):
+                return obj.isoformat()
+            if hasattr(obj, '__float__'):
+                return float(obj)
+            if hasattr(obj, '__int__'):
+                return int(obj)
+            return obj
+
+        clean_hist = []
+        for row in history:
+            clean_hist.append({k: _clean(v) for k, v in row.items()})
+
+        return {
+            "status":        "success",
+            "today_status":  status,
+            "history":       clean_hist,
+            "max_uses":      3,
+            "schedule":      {"MORNING": "12:00 IST", "AFTERNOON": "15:31 IST"},
+        }
+    except Exception as e:
+        logger.error(f"get_training_sessions: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.post("/api/training/trigger/{session_type}")
+async def trigger_intraday_training(session_type: str):
+    """
+    Manually trigger one training pass for the given session.
+    Respects MAX_USES guard — won't train if window is exhausted.
+    """
+    valid_sessions = ['MORNING', 'AFTERNOON', 'EOD_FULL']
+    if session_type.upper() not in valid_sessions:
+        return {"status": "error",
+                "message": f"Invalid session_type '{session_type}'. "
+                           f"Valid: {valid_sessions}"}
+    try:
+        from models.intraday_trainer import intraday_trainer
+        can, reason = intraday_trainer.can_train(session_type.upper())
+        if not can:
+            return {"status": "skipped", "reason": reason,
+                    "session_type": session_type.upper()}
+
+        # Run in background — respond immediately
+        asyncio.create_task(
+            run_intraday_training(session_type.upper(), broadcast_progress=True)
+        )
+        return {
+            "status":       "started",
+            "session_type": session_type.upper(),
+            "reason":       reason,
+            "message":      f"Intraday training for {session_type.upper()} started. "
+                           "Watch WebSocket for progress.",
+        }
+    except Exception as e:
+        logger.error(f"trigger_intraday_training({session_type}): {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@app.get("/api/training/can-train/{session_type}")
+async def check_can_train(session_type: str):
+    """Quick check: can we train the given session right now?"""
+    try:
+        from models.intraday_trainer import intraday_trainer
+        can, reason = intraday_trainer.can_train(session_type.upper())
+        return {"status": "success", "can_train": can,
+                "reason": reason, "session_type": session_type.upper()}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+# ============================================================================
 # STARTUP & SHUTDOWN
 # ============================================================================
 
@@ -1158,6 +1543,9 @@ async def startup_event():
     # Launch EOD trade-analysis scheduler (fires at 15:15 IST automatically)
     asyncio.create_task(run_eod_analysis_scheduler())
     logger.info("EOD analysis scheduler started (will fire at 15:15 IST on trading days)")
+    # Launch intraday training scheduler (fires at 12:00 and 15:31 IST)
+    asyncio.create_task(run_intraday_scheduler())
+    logger.info("Intraday training scheduler started (MORNING@12:00, AFTERNOON@15:31 IST)")
 
 @app.on_event("shutdown")
 async def shutdown_event():

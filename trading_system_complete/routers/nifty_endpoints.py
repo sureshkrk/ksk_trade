@@ -10,6 +10,7 @@ from loguru import logger
 import json
 import sys
 import os
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -63,7 +64,27 @@ async def get_current_nifty_levels() -> Dict:
         # Fetch new levels
         levels = levels_fetcher.fetch_nifty_levels()
         if not levels:
-            raise HTTPException(status_code=500, detail="Failed to fetch NIFTY levels")
+            history_files = sorted(
+                Path(levels_fetcher.history_dir).glob("nifty_levels_*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if history_files:
+                with open(history_files[0], "r", encoding="utf-8") as f:
+                    fallback = json.load(f)
+                return {
+                    'status': 'stale_data',
+                    'source': 'history_fallback',
+                    'message': 'Could not fetch fresh levels right now; returning last available levels.',
+                    'data': fallback
+                }
+
+            return {
+                'status': 'no_data',
+                'source': 'fetch_failed',
+                'message': 'Failed to fetch NIFTY levels from web source and no cached history was found.',
+                'data': None
+            }
         
         # Save to JSON and CSV
         levels_fetcher.save_to_json(levels)
@@ -75,6 +96,8 @@ async def get_current_nifty_levels() -> Dict:
             'data': levels
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error fetching current levels: {e}")
         raise HTTPException(status_code=500, detail=str(e))

@@ -280,6 +280,23 @@ class CriticalFeatureCalculator:
         return features
 
 
+    def run(self):
+        """
+        Backfill entry point called by populate_training_data.py (Step 12).
+        Delegates to FeatureImputer which handles all 333 columns in batch.
+        """
+        try:
+            import sys, os
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+            from pipelines.feature_imputer import FeatureImputer
+            imputer = FeatureImputer(db=self.db)
+            imputer.backfill_all()
+        except Exception as e:
+            from loguru import logger
+            logger.error(f"CriticalFeatureCalculator.run() failed: {e}")
+            raise
+
+
 # Example usage
 if __name__ == "__main__":
     calculator = CriticalFeatureCalculator()

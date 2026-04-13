@@ -1,0 +1,1232 @@
+{% extends "base.html" %}
+{% block title %}Paper Trading Terminal — Trading Pro{% endblock %}
+{% block page_title %}Paper Trading Terminal{% endblock %}
+
+{% block extra_css %}
+<style>
+/* ── LAYOUT ─────────────────────────────────────────────────────────────── */
+.pt-grid {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    grid-template-rows: auto auto 1fr;
+    gap: 14px;
+}
+@media(max-width:1100px){ .pt-grid { grid-template-columns: 1fr; } }
+
+/* ── TICKER BAR ─────────────────────────────────────────────────────────── */
+#ticker-bar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 20px;
+    background: #0f172a; border-radius: 12px; padding: 14px 22px;
+    border: 1px solid #1e293b;
+}
+.tk-price {
+    font-size: 2.2rem; font-weight: 800;
+    font-variant-numeric: tabular-nums; letter-spacing: -.02em;
+    transition: color .3s;
+}
+.tk-price.up   { color: #10b981; }
+.tk-price.down { color: #ef4444; }
+.tk-price.flat { color: #e2e8f0; }
+.tk-change { font-size: 1rem; font-weight: 600; }
+.tk-change.up   { color: #10b981; }
+.tk-change.down { color: #ef4444; }
+.tk-label { font-size: .7rem; color: #64748b; text-transform: uppercase;
+            letter-spacing: .08em; }
+.tk-val   { font-size: .95rem; font-weight: 600; color: #e2e8f0; }
+.tk-item  { display: flex; flex-direction: column; gap: 2px; }
+.tk-sep   { width: 1px; height: 36px; background: #1e293b; }
+
+/* blinking live dot */
+.live-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: .72rem; color: #10b981; font-weight: 700; padding: 3px 10px;
+    background: #022c22; border-radius: 99px;
+}
+.live-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: #10b981;
+    animation: blink 1.2s ease-in-out infinite;
+}
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.2} }
+
+/* ── SIGNAL PANEL ───────────────────────────────────────────────────────── */
+#signal-card {
+    background: #0f172a; border-radius: 12px; padding: 18px 20px;
+    border: 1px solid #1e293b; transition: border-color .4s;
+}
+#signal-card.BUY  { border-color: #10b981; }
+#signal-card.SELL { border-color: #ef4444; }
+#signal-card.HOLD { border-color: #334155; }
+
+.signal-badge {
+    display: inline-block; font-size: 1.6rem; font-weight: 900;
+    padding: 6px 28px; border-radius: 10px; letter-spacing: .06em;
+}
+.signal-badge.BUY  { background: #022c22; color: #6ee7b7; }
+.signal-badge.SELL { background: #450a0a; color: #fca5a5; }
+.signal-badge.HOLD { background: #1e293b; color: #94a3b8; }
+
+.conf-bar {
+    height: 8px; border-radius: 99px; background: #1e293b;
+    overflow: hidden; margin: 8px 0 4px;
+}
+.conf-fill {
+    height: 100%; border-radius: 99px;
+    transition: width .6s ease, background .4s;
+}
+.conf-fill.BUY  { background: linear-gradient(90deg,#059669,#10b981); }
+.conf-fill.SELL { background: linear-gradient(90deg,#b91c1c,#ef4444); }
+.conf-fill.HOLD { background: #334155; }
+
+.reason-item {
+    font-size: .78rem; color: #94a3b8; padding: 3px 0;
+    border-bottom: 1px dashed #1e293b;
+}
+.reason-item:last-child { border: none; }
+
+/* ── P&L STRIP ──────────────────────────────────────────────────────────── */
+#pnl-strip {
+    grid-column: 1 / -1;
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
+}
+.pnl-cell {
+    background: #0f172a; border-radius: 10px; padding: 12px 16px;
+    border: 1px solid #1e293b; text-align: center;
+}
+.pnl-cell .pv { font-size: 1.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pnl-cell .pl { font-size: .68rem; color: #64748b; margin-top: 2px; text-transform: uppercase; }
+.pnl-cell.positive .pv { color: #10b981; }
+.pnl-cell.negative .pv { color: #ef4444; }
+.pnl-cell.neutral  .pv { color: #94a3b8; }
+
+/* ── CHART ──────────────────────────────────────────────────────────────── */
+#chart-wrap {
+    background: #0f172a; border-radius: 12px; padding: 14px;
+    border: 1px solid #1e293b; position: relative;
+}
+
+/* ── TABLES ─────────────────────────────────────────────────────────────── */
+.pt-table { width: 100%; font-size: .8rem; }
+.pt-table th { color: #64748b; font-weight: 600; font-size: .68rem;
+               text-transform: uppercase; padding: 4px 8px; }
+.pt-table td { padding: 6px 8px; color: #e2e8f0; }
+.pt-table tbody tr:hover { background: rgba(255,255,255,.03); }
+.badge-BUY  { background:#022c22; color:#6ee7b7; font-size:.65rem; padding:2px 8px; border-radius:99px; }
+.badge-SELL { background:#450a0a; color:#fca5a5; font-size:.65rem; padding:2px 8px; border-radius:99px; }
+.badge-HOLD { background:#1e293b; color:#94a3b8; font-size:.65rem; padding:2px 8px; border-radius:99px; }
+
+/* ── CONTROL PANEL ──────────────────────────────────────────────────────── */
+#ctrl-panel {
+    background: #0f172a; border-radius: 12px; padding: 18px;
+    border: 1px solid #1e293b; display: flex; flex-direction: column; gap: 12px;
+}
+.ctrl-btn {
+    width: 100%; padding: 11px; border-radius: 9px;
+    font-size: .85rem; font-weight: 700; border: none; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    transition: opacity .2s, transform .1s;
+}
+.ctrl-btn:hover:not(:disabled) { opacity: .85; transform: translateY(-1px); }
+.ctrl-btn:disabled { opacity: .35; cursor: not-allowed; }
+.ctrl-btn.green  { background: linear-gradient(135deg,#059669,#10b981); color: #fff; }
+.ctrl-btn.red    { background: linear-gradient(135deg,#b91c1c,#ef4444); color: #fff; }
+.ctrl-btn.blue   { background: linear-gradient(135deg,#1d4ed8,#3b82f6); color: #fff; }
+.ctrl-btn.purple { background: linear-gradient(135deg,#6d28d9,#8b5cf6); color: #fff; }
+.ctrl-btn.amber  { background: linear-gradient(135deg,#b45309,#f59e0b); color: #fff; }
+
+.spin { display:none; }
+.loading .spin { display:inline-block; animation: spinR .6s linear infinite; }
+.loading .icon { display:none; }
+@keyframes spinR { to { transform:rotate(360deg); } }
+
+/* ── POS CARD ───────────────────────────────────────────────────────────── */
+.pos-card {
+    background: #1e293b; border-radius: 9px; padding: 12px 14px;
+    border-left: 4px solid #334155;
+}
+.pos-card.BUY  { border-left-color: #10b981; }
+.pos-card.SELL { border-left-color: #ef4444; }
+
+/* ── TOAST ──────────────────────────────────────────────────────────────── */
+#pt-toasts {
+    position: fixed; bottom: 24px; right: 24px;
+    display: flex; flex-direction: column; gap: 8px; z-index: 9999;
+}
+.pt-toast {
+    background: #1e293b; padding: 10px 16px; border-radius: 9px;
+    font-size: .84rem; display: flex; align-items: center; gap: 8px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.4);
+    animation: slideIn .3s ease;
+}
+.pt-toast.ok  { border-left: 3px solid #10b981; }
+.pt-toast.err { border-left: 3px solid #ef4444; }
+.pt-toast.inf { border-left: 3px solid #6366f1; }
+@keyframes slideIn { from{transform:translateX(40px);opacity:0} to{transform:none;opacity:1} }
+
+.section-hdr {
+    font-size: .68rem; font-weight: 700; letter-spacing: .1em;
+    color: #64748b; text-transform: uppercase;
+    border-bottom: 1px solid #1e293b; padding-bottom: 5px; margin-bottom: 8px;
+}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+
+<!-- ── TICKER BAR ──────────────────────────────────────────────────────────── -->
+<div id="ticker-bar" class="mb-0">
+    <div class="tk-item">
+        <span class="tk-label">NIFTY 50</span>
+        <span class="tk-price flat" id="tk-price">—</span>
+    </div>
+    <div class="tk-sep"></div>
+    <div class="tk-item">
+        <span class="tk-label">Change</span>
+        <span class="tk-change flat" id="tk-change">—</span>
+    </div>
+    <div class="tk-sep"></div>
+    <div class="tk-item">
+        <span class="tk-label">Day Open</span>
+        <span class="tk-val" id="tk-open">—</span>
+    </div>
+    <div class="tk-item">
+        <span class="tk-label">Day High</span>
+        <span class="tk-val" style="color:#10b981" id="tk-high">—</span>
+    </div>
+    <div class="tk-item">
+        <span class="tk-label">Day Low</span>
+        <span class="tk-val" style="color:#ef4444" id="tk-low">—</span>
+    </div>
+    <div class="tk-item">
+        <span class="tk-label">Prev Close</span>
+        <span class="tk-val" id="tk-prev">—</span>
+    </div>
+    <div class="tk-sep"></div>
+    <div class="tk-item">
+        <span class="tk-label">Status</span>
+        <span id="tk-market-status" class="live-badge">
+            <span class="live-dot"></span> LIVE
+        </span>
+    </div>
+    <div style="margin-left:auto;" class="tk-item">
+        <span class="tk-label">Updated</span>
+        <span class="tk-val" id="tk-updated" style="font-size:.75rem;">—</span>
+    </div>
+</div>
+
+<!-- ── P&L STRIP ───────────────────────────────────────────────────────────── -->
+<div id="pnl-strip" class="mt-3">
+    <div class="pnl-cell neutral">
+        <div class="pv" id="ps-capital">₹—</div>
+        <div class="pl">Capital</div>
+    </div>
+    <div class="pnl-cell neutral">
+        <div class="pv" id="ps-realized">₹0</div>
+        <div class="pl">Realized P&L Today</div>
+    </div>
+    <div class="pnl-cell neutral">
+        <div class="pv" id="ps-unrealized">₹0</div>
+        <div class="pl">Unrealized P&L</div>
+    </div>
+    <div class="pnl-cell neutral">
+        <div class="pv" id="ps-total">₹0</div>
+        <div class="pl">Total P&L Today</div>
+    </div>
+    <div class="pnl-cell neutral">
+        <div class="pv" id="ps-trades">0 / 0</div>
+        <div class="pl">Closed / Open Trades</div>
+    </div>
+</div>
+
+<!-- ── MAIN GRID ───────────────────────────────────────────────────────────── -->
+<div class="pt-grid mt-3">
+
+    <!-- LEFT COLUMN (chart + tables) -->
+    <div>
+        <!-- Candle Chart -->
+        <div id="chart-wrap" class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <div>
+                    <span style="font-size:.85rem;font-weight:600;color:#e2e8f0;">
+                        NIFTY 50 — 1 Min Chart
+                    </span>
+                    <span id="n-candles" style="font-size:.72rem;color:#64748b;margin-left:8px;"></span>
+                </div>
+                <div class="d-flex gap-2">
+                    <span id="chart-ema9-label"  style="font-size:.72rem;color:#f59e0b;"></span>
+                    <span id="chart-ema21-label" style="font-size:.72rem;color:#6366f1;"></span>
+                    <span id="chart-rsi-label"   style="font-size:.72rem;color:#94a3b8;"></span>
+                </div>
+            </div>
+            <canvas id="nifty-chart" height="160"></canvas>
+        </div>
+
+        <!-- Open Positions -->
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between align-items-center" style="padding:10px 14px;">
+                <h6 class="mb-0"><i class="fas fa-fire text-warning"></i> Open Positions</h6>
+                <span id="open-pos-count" class="badge bg-warning text-dark">0</span>
+            </div>
+            <div class="card-body p-2" id="open-positions-container">
+                <div class="text-center text-muted py-3" style="font-size:.82rem;">
+                    No open positions
+                </div>
+            </div>
+        </div>
+
+        <!-- Today's Trades -->
+        <div class="card mb-3">
+            <div class="card-header d-flex justify-content-between" style="padding:10px 14px;">
+                <h6 class="mb-0"><i class="fas fa-list-alt"></i> Today's Trades</h6>
+                <button class="btn btn-sm btn-outline-secondary" style="font-size:.72rem;padding:2px 8px;"
+                        onclick="loadTodayTrades()">Refresh</button>
+            </div>
+            <div class="card-body p-0" id="today-trades-container">
+                <div class="text-center text-muted py-3" style="font-size:.82rem;">No trades yet</div>
+            </div>
+        </div>
+
+        <!-- Signal History -->
+        <div class="card">
+            <div class="card-header" style="padding:10px 14px;">
+                <h6 class="mb-0"><i class="fas fa-history text-info"></i> Recent Signals</h6>
+            </div>
+            <div class="card-body p-0" id="signal-history-container">
+                <div class="text-center text-muted py-3" style="font-size:.82rem;">Loading...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- RIGHT COLUMN (signal + controls) -->
+    <div>
+        <!-- Current Signal -->
+        <div id="signal-card" class="HOLD mb-3">
+            <div class="section-hdr">Current Signal</div>
+            <div class="text-center mb-2">
+                <span class="signal-badge HOLD" id="sig-badge">HOLD</span>
+            </div>
+            <div class="conf-bar">
+                <div class="conf-fill HOLD" id="sig-conf-bar" style="width:50%"></div>
+            </div>
+            <div class="d-flex justify-content-between mb-3">
+                <small class="text-muted">Confidence</small>
+                <small style="color:#e2e8f0;font-weight:600;" id="sig-conf-val">50%</small>
+            </div>
+
+            <!-- Indicators Strip -->
+            <div class="row g-2 mb-3" style="font-size:.78rem;">
+                <div class="col-6">
+                    <div style="background:#0f172a;border-radius:7px;padding:6px 10px;">
+                        <div style="color:#64748b;font-size:.65rem;">EMA 9</div>
+                        <div style="color:#f59e0b;font-weight:600;" id="sig-ema9">—</div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div style="background:#0f172a;border-radius:7px;padding:6px 10px;">
+                        <div style="color:#64748b;font-size:.65rem;">EMA 21</div>
+                        <div style="color:#6366f1;font-weight:600;" id="sig-ema21">—</div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div style="background:#0f172a;border-radius:7px;padding:6px 10px;">
+                        <div style="color:#64748b;font-size:.65rem;">RSI 14</div>
+                        <div id="sig-rsi" style="font-weight:600;">—</div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div style="background:#0f172a;border-radius:7px;padding:6px 10px;">
+                        <div style="color:#64748b;font-size:.65rem;">ATR / VWAP</div>
+                        <div style="color:#94a3b8;font-weight:600;" id="sig-atr">—</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Model tier badge -->
+            <div class="mb-2 text-center">
+                <span style="font-size:.68rem;padding:2px 10px;border-radius:99px;background:#1e293b;color:#94a3b8;"
+                      id="sig-tier">RULE_BASED</span>
+                <span style="font-size:.68rem;padding:2px 10px;border-radius:99px;background:#1e3a5f;color:#93c5fd;margin-left:4px;"
+                      id="sig-model-ver">—</span>
+            </div>
+
+            <!-- Reasons -->
+            <div class="section-hdr mt-2">Analysis</div>
+            <div id="sig-reasons"></div>
+
+            <div style="font-size:.68rem;color:#475569;margin-top:8px;text-align:right;"
+                 id="sig-timestamp">—</div>
+        </div>
+
+        <!-- Control Panel -->
+        <div id="ctrl-panel">
+
+            <!-- ── ONE-CLICK DAILY INIT ───────────────────────────────────── -->
+            <button class="ctrl-btn" id="btn-daily-init" onclick="dailyInit()"
+                    style="background:linear-gradient(135deg,#0f4c8a,#1d6fd8);
+                           color:#fff;font-size:.86rem;padding:13px;
+                           border:1px solid #3b82f6;letter-spacing:.03em;">
+                <span class="icon"><i class="fas fa-rocket"></i></span>
+                <span class="spin">⟳</span>
+                🚀 Make Trade-Ready (1-Click)
+            </button>
+
+            <!-- Daily-init progress report -->
+            <div id="init-report" style="display:none;background:#0a0f1a;border:1px solid #1e293b;
+                 border-radius:9px;padding:10px 12px;font-size:.75rem;"></div>
+
+            <div style="border-top:1px solid #1e293b; margin:2px 0;"></div>
+
+            <!-- ── ZERODHA CONNECTION PANEL ──────────────────────────────── -->
+            <div class="section-hdr">Zerodha Connection</div>
+
+            <!-- Status pill -->
+            <div id="z-status-bar" style="background:#0f172a;border:1px solid #1e293b;
+                 border-radius:9px;padding:10px 12px;font-size:.8rem;display:flex;
+                 align-items:center;justify-content:space-between;gap:8px;">
+                <span id="z-indicator" style="font-weight:700;">⬤ Checking…</span>
+                <span id="z-user" style="color:#94a3b8;font-size:.75rem;"></span>
+                <span id="z-source-badge" style="display:none;font-size:.7rem;padding:2px 7px;
+                     border-radius:20px;background:#0e4429;color:#3fb950;">ZERODHA</span>
+            </div>
+
+            <!-- Configure toggle -->
+            <button class="ctrl-btn blue" id="btn-z-toggle"
+                    onclick="toggleZerodhaForm()"
+                    style="font-size:.78rem;padding:8px;">
+                <i class="fas fa-cog"></i> Configure Zerodha
+            </button>
+
+            <!-- Credential / activation form -->
+            <div id="z-form" style="display:none;background:#0a0f1a;border:1px solid #1e293b;
+                 border-radius:9px;padding:12px;font-size:.78rem;color:#94a3b8;">
+
+                <!-- Step 1: credentials -->
+                <div style="font-size:.7rem;font-weight:700;color:#6366f1;
+                     text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">
+                    Step 1 — API Credentials
+                </div>
+                <input id="z-api-key" type="text" placeholder="API Key"
+                       style="width:100%;background:#1e293b;border:1px solid #334155;
+                              color:#e2e8f0;padding:7px 10px;border-radius:7px;
+                              font-size:.78rem;margin-bottom:6px;box-sizing:border-box;">
+                <input id="z-api-secret" type="password" placeholder="API Secret"
+                       style="width:100%;background:#1e293b;border:1px solid #334155;
+                              color:#e2e8f0;padding:7px 10px;border-radius:7px;
+                              font-size:.78rem;margin-bottom:6px;box-sizing:border-box;">
+                <input id="z-user-id" type="text" placeholder="User ID (e.g. AB1234)"
+                       style="width:100%;background:#1e293b;border:1px solid #334155;
+                              color:#e2e8f0;padding:7px 10px;border-radius:7px;
+                              font-size:.78rem;margin-bottom:6px;box-sizing:border-box;">
+                <button class="ctrl-btn blue" id="btn-z-save"
+                        onclick="saveZerodhaCredentials()"
+                        style="font-size:.76rem;padding:7px;margin-bottom:8px;">
+                    <span class="icon"><i class="fas fa-save"></i></span>
+                    <span class="spin">⟳</span> Save Credentials
+                </button>
+
+                <hr style="border-color:#1e293b;margin:8px 0;">
+
+                <!-- Step 2: login -->
+                <div style="font-size:.7rem;font-weight:700;color:#6366f1;
+                     text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">
+                    Step 2 — Zerodha Login
+                </div>
+                <button class="ctrl-btn amber" id="btn-z-login"
+                        onclick="openZerodhaLogin()"
+                        style="font-size:.76rem;padding:7px;margin-bottom:6px;">
+                    <i class="fas fa-external-link-alt"></i> Open Zerodha Login
+                </button>
+
+                <hr style="border-color:#1e293b;margin:8px 0;">
+
+                <!-- Step 3: activate -->
+                <div style="font-size:.7rem;font-weight:700;color:#6366f1;
+                     text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">
+                    Step 3 — Activate Session
+                </div>
+                <input id="z-req-token" type="text"
+                       placeholder="Paste request_token from redirect URL"
+                       style="width:100%;background:#1e293b;border:1px solid #334155;
+                              color:#e2e8f0;padding:7px 10px;border-radius:7px;
+                              font-size:.78rem;margin-bottom:6px;box-sizing:border-box;">
+                <button class="ctrl-btn green" id="btn-z-activate"
+                        onclick="activateZerodha()"
+                        style="font-size:.76rem;padding:7px;margin-bottom:8px;">
+                    <span class="icon"><i class="fas fa-plug"></i></span>
+                    <span class="spin">⟳</span> Activate
+                </button>
+
+                <!-- OR: direct access token -->
+                <details style="margin-top:4px;">
+                    <summary style="cursor:pointer;color:#64748b;font-size:.73rem;">
+                        Already have access token?
+                    </summary>
+                    <div style="margin-top:8px;">
+                        <input id="z-access-token" type="password"
+                               placeholder="Access Token"
+                               style="width:100%;background:#1e293b;border:1px solid #334155;
+                                      color:#e2e8f0;padding:7px 10px;border-radius:7px;
+                                      font-size:.78rem;margin-bottom:6px;box-sizing:border-box;">
+                        <button class="ctrl-btn green" onclick="setAccessToken()"
+                                style="font-size:.76rem;padding:7px;">
+                            <i class="fas fa-key"></i> Set Token
+                        </button>
+                    </div>
+                </details>
+
+                <!-- Disconnect -->
+                <button class="ctrl-btn red" id="btn-z-disconnect"
+                        onclick="disconnectZerodha()"
+                        style="font-size:.74rem;padding:6px;margin-top:8px;display:none;">
+                    <i class="fas fa-unlink"></i> Disconnect
+                </button>
+            </div>
+
+            <div style="border-top:1px solid #1e293b; margin:4px 0;"></div>
+
+            <!-- ── PAPER TRADING CONTROLS ──────────────────────────────── -->
+            <div class="section-hdr">Paper Trading Controls</div>
+
+            <button class="ctrl-btn green" id="btn-paper-start" onclick="startPaper()">
+                <span class="icon"><i class="fas fa-play"></i></span>
+                <span class="spin">⟳</span> Start Paper Trading
+            </button>
+            <button class="ctrl-btn red" id="btn-paper-stop" onclick="stopPaper()" disabled>
+                <i class="fas fa-stop"></i> Stop & Square-Off
+            </button>
+
+            <div style="border-top:1px solid #1e293b; margin:4px 0;"></div>
+
+            <button class="ctrl-btn purple" id="btn-train" onclick="trainModel()">
+                <span class="icon"><i class="fas fa-brain"></i></span>
+                <span class="spin">⟳</span> Train ML Model
+            </button>
+
+            <div class="section-hdr mt-2">Model Status</div>
+            <div style="background:#0f172a;border-radius:8px;padding:10px;font-size:.78rem;color:#94a3b8;"
+                 id="model-status-box">
+                Loading...
+            </div>
+
+            <div style="border-top:1px solid #1e293b; margin:4px 0;"></div>
+
+            <!-- Training progress -->
+            <div id="training-progress" style="display:none;font-size:.78rem;color:#f59e0b;
+                 text-align:center;padding:6px;background:#1c1a0a;border-radius:7px;">
+                <i class="fas fa-spinner fa-spin"></i> <span id="tp-msg">Training...</span>
+            </div>
+
+            <div class="section-hdr mt-2">Quick Stats</div>
+            <div style="font-size:.78rem;color:#94a3b8;" id="quick-stats">—</div>
+        </div>
+    </div>
+
+</div><!-- pt-grid -->
+</div><!-- container-fluid -->
+
+<div id="pt-toasts"></div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// ─────────────────────────────────────────────────────────────────────────────
+// CONFIG
+// ─────────────────────────────────────────────────────────────────────────────
+const API = '/api/trading';
+let niftyChart = null;
+let _prevPrice = 0;
+let _paperActive = false;
+let _trainInterval = null;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TOAST
+// ─────────────────────────────────────────────────────────────────────────────
+function toast(msg, type='inf', dur=4000) {
+    const el = document.createElement('div');
+    el.className = `pt-toast ${type}`;
+    el.innerHTML = `<i class="fas fa-${type==='ok'?'check-circle':type==='err'?'times-circle':'info-circle'}"></i> ${msg}`;
+    document.getElementById('pt-toasts').appendChild(el);
+    setTimeout(()=>el.remove(), dur);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TICKER UPDATE
+// ─────────────────────────────────────────────────────────────────────────────
+function updateTicker(d) {
+    const price = d.price || 0;
+    const el = document.getElementById('tk-price');
+    el.textContent = price ? price.toLocaleString('en-IN', {minimumFractionDigits:2}) : '—';
+
+    if (price > _prevPrice && _prevPrice > 0) {
+        el.className = 'tk-price up';
+    } else if (price < _prevPrice && _prevPrice > 0) {
+        el.className = 'tk-price down';
+    } else {
+        el.className = 'tk-price flat';
+    }
+    _prevPrice = price;
+
+    const chgEl = document.getElementById('tk-change');
+    const sign  = d.change >= 0 ? '+' : '';
+    chgEl.textContent = `${sign}${(d.change||0).toFixed(2)} (${sign}${(d.change_pct||0).toFixed(2)}%)`;
+    chgEl.className   = `tk-change ${d.change >= 0 ? 'up' : 'down'}`;
+
+    document.getElementById('tk-open').textContent  = d.day_open  ? d.day_open.toLocaleString('en-IN')  : '—';
+    document.getElementById('tk-high').textContent  = d.day_high  ? d.day_high.toLocaleString('en-IN')  : '—';
+    document.getElementById('tk-low').textContent   = d.day_low   ? d.day_low.toLocaleString('en-IN')   : '—';
+    document.getElementById('tk-prev').textContent  = d.prev_close ? d.prev_close.toLocaleString('en-IN') : '—';
+
+    const mktEl = document.getElementById('tk-market-status');
+    if (d.is_market) {
+        mktEl.innerHTML = '<span class="live-dot"></span> LIVE';
+        mktEl.style.background = '#022c22';
+        mktEl.style.color      = '#10b981';
+    } else {
+        mktEl.innerHTML = '⏸ CLOSED';
+        mktEl.style.background = '#1e293b';
+        mktEl.style.color      = '#94a3b8';
+    }
+    const upd = d.updated_at ? new Date(d.updated_at).toLocaleTimeString('en-IN') : '—';
+    document.getElementById('tk-updated').textContent = upd;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SIGNAL UPDATE
+// ─────────────────────────────────────────────────────────────────────────────
+function updateSignal(s) {
+    if (!s) return;
+    const sig  = s.signal  || 'HOLD';
+    const conf = s.confidence || 50;
+
+    // Card border color
+    document.getElementById('signal-card').className = sig;
+
+    // Badge
+    const badge = document.getElementById('sig-badge');
+    badge.textContent = sig;
+    badge.className   = `signal-badge ${sig}`;
+
+    // Confidence bar
+    const fill = document.getElementById('sig-conf-bar');
+    fill.style.width    = `${conf}%`;
+    fill.className      = `conf-fill ${sig}`;
+    document.getElementById('sig-conf-val').textContent = `${conf}%`;
+
+    // Indicators
+    document.getElementById('sig-ema9').textContent  = s.ema9  || '—';
+    document.getElementById('sig-ema21').textContent = s.ema21 || '—';
+
+    const rsiEl = document.getElementById('sig-rsi');
+    rsiEl.textContent = s.rsi || '—';
+    if (s.rsi) {
+        rsiEl.style.color = s.rsi < 40 ? '#10b981' : s.rsi > 60 ? '#ef4444' : '#f59e0b';
+    }
+
+    document.getElementById('sig-atr').textContent = s.atr
+        ? `${s.atr} / ${s.vwap || '—'}`
+        : '—';
+
+    document.getElementById('sig-tier').textContent      = s.tier      || '—';
+    document.getElementById('sig-model-ver').textContent = s.model_ver || '—';
+    document.getElementById('sig-timestamp').textContent = s.timestamp
+        ? '⌚ ' + new Date(s.timestamp).toLocaleTimeString('en-IN')
+        : '—';
+
+    // Chart labels
+    document.getElementById('chart-ema9-label').textContent  = s.ema9  ? `EMA9: ${s.ema9}`  : '';
+    document.getElementById('chart-ema21-label').textContent = s.ema21 ? `EMA21: ${s.ema21}` : '';
+    document.getElementById('chart-rsi-label').textContent   = s.rsi   ? `RSI: ${s.rsi}`   : '';
+
+    // Reasons
+    const rc = document.getElementById('sig-reasons');
+    if (s.reasons && s.reasons.length) {
+        rc.innerHTML = s.reasons.map(r => `<div class="reason-item">▸ ${r}</div>`).join('');
+    } else {
+        rc.innerHTML = '<div class="reason-item" style="color:#475569;">No analysis data yet</div>';
+    }
+
+    // SL / Target / Trailing SL (shown only on BUY/SELL)
+    let slBox = document.getElementById('sig-sl-box');
+    if (!slBox) {
+        slBox = document.createElement('div');
+        slBox.id = 'sig-sl-box';
+        slBox.style.cssText = 'margin-top:8px;font-size:.75rem;display:flex;gap:8px;flex-wrap:wrap;';
+        rc.parentNode.insertBefore(slBox, rc.nextSibling);
+    }
+    if (sig !== 'HOLD' && s.sl) {
+        slBox.style.display = 'flex';
+        slBox.innerHTML = `
+            <span style="background:#1e293b;padding:3px 8px;border-radius:6px;color:#ef4444;">
+                SL ₹${s.sl}</span>
+            <span style="background:#1e293b;padding:3px 8px;border-radius:6px;color:#10b981;">
+                TGT ₹${s.target}</span>
+            <span style="background:#1e293b;padding:3px 8px;border-radius:6px;color:#f59e0b;">
+                ✦ Trail ₹${s.trailing_sl}</span>
+            <span style="background:#1e293b;padding:3px 8px;border-radius:6px;color:#94a3b8;">
+                R:R ${s.rr_ratio || '1.67'}</span>`;
+    } else {
+        slBox.style.display = 'none';
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// P&L STRIP
+// ─────────────────────────────────────────────────────────────────────────────
+function updatePnl(paper) {
+    if (!paper) return;
+    _paperActive = paper.is_active;
+
+    const fmt = v => `₹${Math.abs(v).toLocaleString('en-IN', {maximumFractionDigits:0})}`;
+    const fmtSigned = v => (v >= 0 ? '+' : '-') + fmt(v);
+
+    //  Capital cell
+    const capEl = document.getElementById('ps-capital');
+    capEl.textContent = fmt(paper.capital || 0);
+    document.querySelector('#ps-capital').closest('.pnl-cell').className = 'pnl-cell neutral';
+
+    const setCell = (id, val) => {
+        const el = document.getElementById(id);
+        el.textContent = fmtSigned(val);
+        el.closest('.pnl-cell').className = `pnl-cell ${val > 0 ? 'positive' : val < 0 ? 'negative' : 'neutral'}`;
+    };
+    setCell('ps-realized',   paper.realized_pnl   || 0);
+    setCell('ps-unrealized', paper.unrealized_pnl || 0);
+    setCell('ps-total',      paper.total_pnl      || 0);
+
+    document.getElementById('ps-trades').textContent =
+        `${paper.closed_today || 0} / ${paper.open_count || 0}`;
+
+    // Open positions
+    updateOpenPositions(paper.open_positions || []);
+
+    // Button state
+    document.getElementById('btn-paper-start').disabled = paper.is_active;
+    document.getElementById('btn-paper-stop').disabled  = !paper.is_active;
+}
+
+function updateOpenPositions(positions) {
+    document.getElementById('open-pos-count').textContent = positions.length;
+    const c = document.getElementById('open-positions-container');
+    if (!positions.length) {
+        c.innerHTML = '<div class="text-center text-muted py-3" style="font-size:.82rem;">No open positions</div>';
+        return;
+    }
+    c.innerHTML = positions.map(p => {
+        const pnl  = p.unrealized_pnl || 0;
+        const tsl  = p.trailing_sl || p.sl;
+        const peak = p.peak_price || p.entry_price;
+        const tslMoved = tsl !== p.sl;
+        return `
+        <div class="pos-card ${p.direction} mb-2">
+            <div class="d-flex justify-content-between align-items-center">
+                <span class="badge-${p.direction}">${p.direction}</span>
+                <span style="font-size:.9rem;font-weight:700;color:${pnl>=0?'#10b981':'#ef4444'};">
+                    ${pnl>=0?'+':''}₹${Math.abs(pnl).toLocaleString('en-IN',{maximumFractionDigits:0})}
+                </span>
+            </div>
+            <div style="font-size:.78rem;color:#94a3b8;margin-top:4px;">
+                Entry: <strong style="color:#e2e8f0;">₹${p.entry_price}</strong>
+                &nbsp;·&nbsp; Initial SL: <span style="color:#ef4444;">₹${p.sl}</span>
+                &nbsp;·&nbsp; TGT: <span style="color:#10b981;">₹${p.target}</span>
+                &nbsp;·&nbsp; Qty: ${p.qty}
+            </div>
+            <div style="font-size:.76rem;margin-top:3px;">
+                <span style="color:${tslMoved?'#f59e0b':'#64748b'};">
+                    ✦ Trailing SL: <strong style="color:${tslMoved?'#fbbf24':'#94a3b8'};">₹${tsl}</strong>
+                    ${tslMoved ? ' 🔒 locked-in' : ''}
+                </span>
+                &nbsp;·&nbsp;
+                <span style="color:#64748b;font-size:.7rem;">Peak: ₹${peak}</span>
+            </div>
+            <div style="font-size:.7rem;color:#475569;margin-top:3px;">
+                🎯 ${p.confidence}% • ${p.tier} • ${new Date(p.entry_time).toLocaleTimeString('en-IN')}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CANDLE CHART (Chart.js)
+// ─────────────────────────────────────────────────────────────────────────────
+function initChart(candles) {
+    const ctx = document.getElementById('nifty-chart').getContext('2d');
+    const labels = candles.map(c => c.t.substring(11, 16));
+    const closes = candles.map(c => c.c);
+    document.getElementById('n-candles').textContent = `${candles.length} candles`;
+
+    if (niftyChart) {
+        niftyChart.data.labels             = labels;
+        niftyChart.data.datasets[0].data   = closes;
+        niftyChart.update('none');
+        return;
+    }
+
+    niftyChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [{
+                label: 'NIFTY 1-min',
+                data:  closes,
+                borderColor: '#6366f1',
+                borderWidth: 1.5,
+                tension: 0.2,
+                pointRadius: 0,
+                fill: true,
+                backgroundColor: 'rgba(99,102,241,0.07)',
+            }]
+        },
+        options: {
+            responsive: true,
+            animation:  { duration: 0 },
+            plugins: {
+                legend:  { display: false },
+                tooltip: {
+                    callbacks: {
+                        label: ctx => `₹${ctx.parsed.y.toLocaleString('en-IN', {minimumFractionDigits:2})}`
+                    }
+                }
+            },
+            scales: {
+                x: {
+                    ticks: { color: '#475569', maxTicksLimit: 8, font: { size: 10 } },
+                    grid:  { color: '#0f172a' }
+                },
+                y: {
+                    ticks: {
+                        color: '#475569', font: { size: 10 },
+                        callback: v => v.toLocaleString('en-IN')
+                    },
+                    grid: { color: '#1e293b' }
+                }
+            }
+        }
+    });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TODAY'S TRADES TABLE
+// ─────────────────────────────────────────────────────────────────────────────
+function renderTradesTable(trades) {
+    const c = document.getElementById('today-trades-container');
+    if (!trades.length) {
+        c.innerHTML = '<div class="text-center text-muted py-3" style="font-size:.82rem;">No closed trades today</div>';
+        return;
+    }
+    c.innerHTML = `<table class="pt-table table-dark table-sm mb-0" style="border-collapse:collapse;">
+        <thead><tr>
+            <th>Dir</th><th>Entry</th><th>Exit</th>
+            <th>P&L pts</th><th>P&L ₹</th><th>Reason</th><th>Time</th>
+        </tr></thead>
+        <tbody>
+        ${trades.map(t => {
+            const pnl_rs = (t.pnl_points || 0) * (t.qty || 75);
+            const col    = pnl_rs >= 0 ? '#10b981' : '#ef4444';
+            return `<tr>
+                <td><span class="badge-${t.direction}">${t.direction}</span></td>
+                <td>₹${t.entry_price}</td>
+                <td>${t.exit_price ? '₹'+t.exit_price : '—'}</td>
+                <td style="color:${col};">${t.pnl_points >= 0 ? '+' : ''}${t.pnl_points || 0}</td>
+                <td style="color:${col};font-weight:600;">${pnl_rs >= 0 ? '+' : ''}₹${Math.abs(pnl_rs).toLocaleString('en-IN',{maximumFractionDigits:0})}</td>
+                <td style="font-size:.7rem;color:#64748b;">${t.exit_reason || '—'}</td>
+                <td style="font-size:.7rem;color:#475569;">${t.entry_time ? new Date(t.entry_time).toLocaleTimeString('en-IN') : '—'}</td>
+            </tr>`;
+        }).join('')}
+        </tbody>
+    </table>`;
+}
+
+function renderSignalHistory(signals) {
+    const c = document.getElementById('signal-history-container');
+    if (!signals.length) {
+        c.innerHTML = '<div class="text-center text-muted py-3" style="font-size:.82rem;">No signals yet</div>';
+        return;
+    }
+    const s = [...signals].reverse();
+    c.innerHTML = `<table class="pt-table table-dark table-sm mb-0">
+        <thead><tr>
+            <th>Time</th><th>Signal</th><th>Conf</th><th>RSI</th><th>Tier</th>
+        </tr></thead>
+        <tbody>
+        ${s.slice(0, 15).map(sig => `<tr>
+            <td style="font-size:.7rem;color:#475569;">${new Date(sig.timestamp).toLocaleTimeString('en-IN')}</td>
+            <td><span class="badge-${sig.signal}">${sig.signal}</span></td>
+            <td>${sig.confidence}%</td>
+            <td style="color:${(sig.rsi||50)<40?'#10b981':(sig.rsi||50)>60?'#ef4444':'#f59e0b'};">${sig.rsi||'—'}</td>
+            <td style="font-size:.68rem;color:#64748b;">${sig.tier||'—'}</td>
+        </tr>`).join('')}
+        </tbody>
+    </table>`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ONE-CLICK DAILY INIT
+// ─────────────────────────────────────────────────────────────────────────────
+async function dailyInit() {
+    const btn    = document.getElementById('btn-daily-init');
+    const report = document.getElementById('init-report');
+    btn.classList.add('loading'); btn.disabled = true;
+    report.style.display = 'none';
+
+    try {
+        const r = await fetch(`${API}/daily-init`, { method: 'POST' });
+        const d = await r.json();
+
+        // Render step-by-step report
+        if (d.steps) {
+            const rows = d.steps.map(s => {
+                const icon  = s.ok ? '✅' : '❌';
+                const color = s.ok ? '#10b981' : '#ef4444';
+                return `<div style="display:flex;gap:6px;margin-bottom:4px;align-items:flex-start;">
+                    <span>${icon}</span>
+                    <div>
+                        <span style="color:${color};font-weight:700;">${s.step}</span>
+                        ${s.detail ? `<br><span style="color:#64748b;">${s.detail}</span>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+
+            const summaryColor = d.status === 'ready' ? '#10b981' : '#f59e0b';
+            report.innerHTML = `
+                <div style="color:${summaryColor};font-weight:700;margin-bottom:8px;font-size:.8rem;">
+                    ${d.status === 'ready' ? '🟢 TRADE READY' : '🟡 PARTIAL'} — ${d.summary}
+                </div>
+                ${rows}`;
+            report.style.display = 'block';
+        }
+
+        if (d.status === 'ready') {
+            toast('System is trade-ready! All steps completed.', 'ok', 6000);
+        } else {
+            toast('Setup partially complete — check the report for missing steps.', 'inf', 7000);
+        }
+
+        // Refresh UI panels after init
+        refreshZerodhaStatus();
+        poll();
+    } catch(e) {
+        toast('Daily init failed: ' + e.message, 'err');
+    } finally {
+        btn.classList.remove('loading'); btn.disabled = false;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ZERODHA PANEL
+// ─────────────────────────────────────────────────────────────────────────────
+const ZAPI = '/api/zerodha';
+
+function toggleZerodhaForm() {
+    const f = document.getElementById('z-form');
+    f.style.display = f.style.display === 'none' ? 'block' : 'none';
+}
+
+async function refreshZerodhaStatus() {
+    try {
+        const r = await fetch(`${ZAPI}/status`);
+        const d = await r.json();
+        const ind = document.getElementById('z-indicator');
+        const usr = document.getElementById('z-user');
+        const badge = document.getElementById('z-source-badge');
+        const disc = document.getElementById('btn-z-disconnect');
+        if (d.is_connected) {
+            ind.textContent = '⬤ Connected';
+            ind.style.color = '#10b981';
+            usr.textContent = d.user_name || d.user_id || '';
+            badge.style.display = 'inline-block';
+            if (disc) disc.style.display = 'block';
+        } else if (d.is_configured) {
+            ind.textContent = '⬤ Configured (not connected)';
+            ind.style.color = '#f59e0b';
+            usr.textContent = d.user_id || '';
+            badge.style.display = 'none';
+            if (disc) disc.style.display = 'none';
+        } else {
+            ind.textContent = '⬤ Not Configured';
+            ind.style.color = '#ef4444';
+            usr.textContent = '';
+            badge.style.display = 'none';
+            if (disc) disc.style.display = 'none';
+        }
+    } catch(e) {
+        document.getElementById('z-indicator').textContent = '⬤ Unreachable';
+        document.getElementById('z-indicator').style.color = '#64748b';
+    }
+}
+
+async function saveZerodhaCredentials() {
+    const btn = document.getElementById('btn-z-save');
+    const apiKey = document.getElementById('z-api-key').value.trim();
+    const apiSecret = document.getElementById('z-api-secret').value.trim();
+    const userId = document.getElementById('z-user-id').value.trim();
+    if (!apiKey || !apiSecret || !userId) {
+        toast('Please enter API Key, API Secret and User ID', 'err'); return;
+    }
+    btn.classList.add('loading'); btn.disabled = true;
+    try {
+        const r = await fetch(`${ZAPI}/credentials`, {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ api_key: apiKey, api_secret: apiSecret, user_id: userId })
+        });
+        const d = await r.json();
+        if (d.success) {
+            toast('Credentials saved! Now open Zerodha Login.', 'ok');
+            refreshZerodhaStatus();
+        } else {
+            toast(d.detail || 'Save failed', 'err');
+        }
+    } catch(e) { toast('Network error: ' + e.message, 'err'); }
+    finally { btn.classList.remove('loading'); btn.disabled = false; }
+}
+
+async function openZerodhaLogin() {
+    try {
+        const r = await fetch(`${ZAPI}/login-url`);
+        const d = await r.json();
+        if (d.login_url) {
+            window.open(d.login_url, '_blank', 'width=520,height=680');
+            toast('Zerodha login opened in new window. After login, paste your request_token below.', 'inf', 7000);
+        } else {
+            toast(d.detail || 'Could not get login URL', 'err');
+        }
+    } catch(e) { toast('Network error: ' + e.message, 'err'); }
+}
+
+async function activateZerodha() {
+    const btn = document.getElementById('btn-z-activate');
+    const token = document.getElementById('z-req-token').value.trim();
+    if (!token) { toast('Paste the request_token first', 'err'); return; }
+    btn.classList.add('loading'); btn.disabled = true;
+    try {
+        const r = await fetch(`${ZAPI}/generate-session`, {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ request_token: token })
+        });
+        const d = await r.json();
+        if (d.success) {
+            toast('Zerodha connected! Live data is now active.', 'ok', 6000);
+            document.getElementById('z-req-token').value = '';
+            refreshZerodhaStatus();
+        } else {
+            toast(d.detail || 'Activation failed', 'err');
+        }
+    } catch(e) { toast('Network error: ' + e.message, 'err'); }
+    finally { btn.classList.remove('loading'); btn.disabled = false; }
+}
+
+async function setAccessToken() {
+    const token = document.getElementById('z-access-token').value.trim();
+    if (!token) { toast('Enter your access token first', 'err'); return; }
+    try {
+        const r = await fetch(`${ZAPI}/set-access-token`, {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ access_token: token })
+        });
+        const d = await r.json();
+        if (d.success) {
+            toast('Access token set. Zerodha connected!', 'ok');
+            document.getElementById('z-access-token').value = '';
+            refreshZerodhaStatus();
+        } else {
+            toast(d.detail || 'Failed', 'err');
+        }
+    } catch(e) { toast('Network error: ' + e.message, 'err'); }
+}
+
+async function disconnectZerodha() {
+    if (!confirm('Disconnect Zerodha? Data will fall back to NSE/Yahoo.')) return;
+    try {
+        const r = await fetch(`${ZAPI}/disconnect`, { method: 'POST' });
+        const d = await r.json();
+        toast('Zerodha disconnected. Using fallback data sources.', 'inf');
+        refreshZerodhaStatus();
+    } catch(e) { toast('Network error: ' + e.message, 'err'); }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONTROLS
+// ─────────────────────────────────────────────────────────────────────────────
+async function startPaper() {
+    const btn = document.getElementById('btn-paper-start');
+    btn.classList.add('loading'); btn.disabled = true;
+    try {
+        const r = await fetch(`${API}/paper/start`, { method: 'POST' });
+        const d = await r.json();
+        toast('Paper trading STARTED 🚀', 'ok');
+        updatePnl(d.state?.paper || d.state);
+    } catch(e) { toast('Start failed: ' + e.message, 'err'); }
+    finally { btn.classList.remove('loading'); }
+}
+
+async function stopPaper() {
+    const btn = document.getElementById('btn-paper-stop');
+    btn.classList.add('loading'); btn.disabled = true;
+    try {
+        const r = await fetch(`${API}/paper/stop`, { method: 'POST' });
+        const d = await r.json();
+        toast('Paper trading STOPPED. Positions squared off.', 'inf');
+        updatePnl(d.state?.paper || d.state);
+        loadTodayTrades();
+    } catch(e) { toast('Stop failed: ' + e.message, 'err'); }
+    finally { btn.classList.remove('loading'); }
+}
+
+async function trainModel() {
+    const btn = document.getElementById('btn-train');
+    btn.classList.add('loading'); btn.disabled = true;
+    document.getElementById('training-progress').style.display = 'block';
+    document.getElementById('tp-msg').textContent = 'Starting training...';
+    toast('Model training started (may take 2-5 min)...', 'inf', 8000);
+    try {
+        const r = await fetch(`${API}/train`, { method: 'POST' });
+        const d = await r.json();
+        if (d.status === 'error') {
+            toast('Training error: ' + d.message, 'err', 8000);
+            document.getElementById('training-progress').style.display = 'none';
+        } else {
+            toast(d.message, 'ok', 6000);
+            // Poll for completion
+            _trainInterval = setInterval(checkTrainStatus, 3000);
+        }
+    } catch(e) {
+        toast('Training request failed: ' + e.message, 'err');
+        document.getElementById('training-progress').style.display = 'none';
+    } finally {
+        btn.classList.remove('loading');
+        btn.disabled = false;
+    }
+}
+
+async function checkTrainStatus() {
+    try {
+        const r = await fetch(`${API}/model/info`);
+        const d = await r.json();
+        const ts = d.training_status || {};
+        document.getElementById('tp-msg').textContent = ts.progress || '...';
+        if (!ts.running) {
+            clearInterval(_trainInterval);
+            document.getElementById('training-progress').style.display = 'none';
+            if (ts.last_result?.error) {
+                toast('Training failed: ' + ts.last_result.error, 'err', 8000);
+            } else if (ts.last_result) {
+                toast(`✅ Training done! ${ts.last_result.best_model} F1=${ts.last_result.f1_score}`, 'ok', 8000);
+            }
+            updateModelStatus(d);
+        }
+    } catch(e) {}
+}
+
+function updateModelStatus(d) {
+    const se = d.signal_engine || {};
+    const ts = d.training_status || {};
+    const box = document.getElementById('model-status-box');
+    const loaded = se.model_loaded;
+    box.innerHTML = `
+        <div style="margin-bottom:6px;">
+            Model: <strong style="color:${loaded?'#10b981':'#f59e0b'};">
+                ${loaded ? '✅ LOADED' : '⚠ Rule-Based Only'}
+            </strong>
+        </div>
+        <div>Version: <span style="color:#94a3b8;">${se.version || '—'}</span></div>
+        <div>Last Train: <span style="color:#94a3b8;">${ts.last_run ? new Date(ts.last_run).toLocaleString('en-IN') : 'Never'}</span></div>
+        ${ts.last_result && !ts.last_result.error ? `
+        <div style="margin-top:4px;">
+            Best F1: <span style="color:#6ee7b7;">${ts.last_result.f1_score || '—'}</span>
+            &nbsp;|&nbsp;
+            ${ts.last_result.n_rows||0} rows
+        </div>` : ''}
+    `;
+}
+
+async function loadTodayTrades() {
+    try {
+        const r = await fetch(`${API}/paper/trades`);
+        const d = await r.json();
+        renderTradesTable(d.trades || []);
+    } catch(e) {}
+}
+
+async function loadSignalHistory() {
+    try {
+        const r = await fetch(`${API}/signal/history?n=30`);
+        const d = await r.json();
+        renderSignalHistory(d.signals || []);
+    } catch(e) {}
+}
+
+// Quick stats box
+function updateQuickStats(ticker, paper) {
+    const rows = db_stats = [];
+    if (ticker) rows.push(`Price: ₹${(ticker.price||0).toLocaleString('en-IN')}`);
+    if (paper)  rows.push(`Capital: ₹${(paper.capital||0).toLocaleString('en-IN',{maximumFractionDigits:0})}`);
+    if (paper)  rows.push(`Trades: ${paper.closed_today||0} closed, ${paper.open_count||0} open`);
+    document.getElementById('quick-stats').innerHTML = rows.join('<br>');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MAIN POLLING LOOP  (every 1 second)
+// ─────────────────────────────────────────────────────────────────────────────
+async function poll() {
+    try {
+        const [tickerRes, sigRes, paperRes] = await Promise.all([
+            fetch(`${API}/ticker`),
+            fetch(`${API}/signal`),
+            fetch(`${API}/paper/status`),
+        ]);
+        const ticker = await tickerRes.json();
+        const sigD   = await sigRes.json();
+        const paperD = await paperRes.json();
+
+        updateTicker(ticker);
+        updateSignal(sigD.signal);
+        updatePnl(paperD.paper);
+        updateQuickStats(ticker, paperD.paper);
+
+    } catch(e) {
+        // Network hiccup — ignore, next poll will recover
+    }
+}
+
+// Chart + history refresh every 5 seconds (heavier operations)
+async function pollSlow() {
+    try {
+        const [candleRes, histRes] = await Promise.all([
+            fetch(`${API}/candles?n=80`),
+            fetch(`${API}/signal/history?n=30`),
+        ]);
+        const cd = await candleRes.json();
+        const hd = await histRes.json();
+        if (cd.candles?.length) initChart(cd.candles);
+        renderSignalHistory(hd.signals || []);
+    } catch(e) {}
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INIT
+// ─────────────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+    // Initial loads
+    poll();
+    pollSlow();
+    loadTodayTrades();
+    refreshZerodhaStatus();
+    try {
+        const mi = await (await fetch(`${API}/model/info`)).json();
+        updateModelStatus(mi);
+    } catch(e) {}
+
+    // 1-second ticker + signal + paper P&L
+    setInterval(poll,     1000);
+    // 5-second chart + signal history
+    setInterval(pollSlow, 5000);
+    // 10-second today trades
+    setInterval(loadTodayTrades, 10000);
+    // 30-second Zerodha status refresh
+    setInterval(refreshZerodhaStatus, 30000);
+});
+</script>
+{% endblock %}

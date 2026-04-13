@@ -1,0 +1,48 @@
+[MAIN]
+# Parallelise linting
+jobs=4
+
+# Ignore auto-generated / vendor dirs
+ignore=__pycache__,migrations,.venv,venv,models_saved,logs,browser_profile
+
+[MESSAGES CONTROL]
+# Disable overly noisy rules that don't fit this codebase
+disable=
+    C0114,  # missing-module-docstring (internal modules)
+    C0115,  # missing-class-docstring
+    C0116,  # missing-function-docstring
+    R0903,  # too-few-public-methods
+    R0913,  # too-many-arguments
+    R0914,  # too-many-locals
+    W0511,  # fixme (todo comments are allowed)
+    W1203,  # logging-fstring-interpolation (loguru uses f-strings)
+    E1101,  # Module 'X' has no member (false-positives on C extensions)
+
+[FORMAT]
+max-line-length=120
+indent-string="    "
+
+[DESIGN]
+max-args=10
+max-attributes=20
+max-bool-expr=8
+max-branches=15
+max-returns=8
+max-statements=60
+
+[SIMILARITIES]
+# Minimum lines for duplicate check
+min-similarity-lines=8
+ignore-imports=yes
+
+[TYPECHECK]
+# Suppress missing member errors for dynamic SQLAlchemy / psycopg2 types
+ignored-modules=psycopg2,sqlalchemy,kiteconnect,langgraph
+
+[VARIABLES]
+# Allow single-letter loop variables
+good-names=i,j,k,e,v,n,df,dt,ts,ok,db,q
+
+[REPORTS]
+output-format=colorized
+score=yes

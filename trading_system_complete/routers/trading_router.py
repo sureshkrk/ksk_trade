@@ -28,7 +28,7 @@ from loguru import logger
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from trading.realtime_engine  import realtime_engine
-from trading.signal_engine    import signal_engine
+from trading.signal_engine    import signal_engine, multi_signal_engine
 from trading.paper_trading_engine import paper_engine
 from utils.database import db
 
@@ -69,7 +69,7 @@ def get_current_signal():
     candles = realtime_engine.get_candles(100)
     price   = realtime_engine.current_price
     if candles and price:
-        sig = signal_engine.generate(candles, price)
+        sig = multi_signal_engine.generate(candles, price)
     else:
         sig = signal_engine.get_last() or {"signal": "HOLD", "confidence": 0}
     return {"status": "success", "signal": sig}
@@ -87,7 +87,7 @@ def get_signal_history(n: int = 30):
 
 @router.post("/paper/start")
 def start_paper():
-    paper_engine.start()
+    paper_engine.start(mode="PAPER")
     return {"status": "success", "message": "Paper trading started", "state": paper_engine.status()}
 
 
@@ -100,6 +100,158 @@ def stop_paper():
 @router.get("/paper/status")
 def get_paper_status():
     return {"status": "success", "paper": paper_engine.status()}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Pre-live safety checklist
+# ─────────────────────────────────────────────────────────────────────────────
+
+_LOT_SIZE    = 65   # NIFTY lot size changed from 75 → 65 in 2025 (verified via Zerodha instruments)
+_MARGIN_RATE = 0.20  # NIFTY futures require ~20% SPAN + exposure margin
+
+
+def _run_preflight() -> dict:
+    """
+    Runs all four pre-live safety checks.
+    Returns {"go": bool, "checks": dict}.
+    Each check entry: {"passed": bool, "message": str, ...extra fields}
+    """
+    from utils.zerodha_client import zerodha_client
+    from config.settings import config
+
+    checks: dict = {}
+
+    # ── 1. Zerodha session ────────────────────────────────────────────────────
+    z_ok = zerodha_client.is_connected
+    checks["zerodha_session"] = {
+        "passed":  z_ok,
+        "message": "Zerodha session active" if z_ok
+                   else "Zerodha not connected — run the auto-login script first",
+    }
+
+    # ── 2. instrument_master has a valid NIFTY futures row ───────────────────
+    try:
+        rows = db.execute_query("""
+            SELECT tradingsymbol,
+                   expiry_date::text AS expiry,
+                   COALESCE(exchange, 'NFO') AS exchange
+            FROM instrument_master
+            WHERE is_active = TRUE
+              AND COALESCE(underlying, symbol, name) ILIKE 'NIFTY%'
+              AND instrument_type IN ('FUT', 'FUTIDX')
+              AND expiry_date >= CURRENT_DATE
+            ORDER BY expiry_date ASC
+            LIMIT 1
+        """)
+        if rows:
+            checks["instrument_master"] = {
+                "passed":  True,
+                "message": f"Found {rows[0]['tradingsymbol']} (expiry {rows[0]['expiry']})",
+                "symbol":  rows[0]["tradingsymbol"],
+                "expiry":  rows[0]["expiry"],
+            }
+        else:
+            checks["instrument_master"] = {
+                "passed":  False,
+                "message": "No active NIFTY FUT in instrument_master — run instruments sync",
+            }
+    except Exception as exc:
+        checks["instrument_master"] = {"passed": False, "message": f"DB error: {exc}"}
+
+    # ── 3. Margin sufficiency for 1 lot ───────────────────────────────────────
+    if z_ok:
+        try:
+            price    = realtime_engine.current_price or 0.0
+            required = round(price * _LOT_SIZE * _MARGIN_RATE, 0) if price else 0.0
+            margins  = zerodha_client.get_margins()
+            available = float(
+                (margins.get("equity") or {}).get("available", {}).get("live_balance", 0)
+            )
+            margin_ok = (required > 0) and (available >= required)
+            checks["margin_sufficiency"] = {
+                "passed":       margin_ok,
+                "available_rs": available,
+                "required_rs":  required,
+                "message": (
+                    f"Sufficient margin: ₹{available:,.0f} available, ₹{required:,.0f} required"
+                    if margin_ok
+                    else f"Insufficient margin: ₹{available:,.0f} available, ₹{required:,.0f} required for 1 NIFTY lot"
+                ),
+            }
+        except Exception as exc:
+            checks["margin_sufficiency"] = {"passed": False, "message": f"Margin fetch failed: {exc}"}
+    else:
+        checks["margin_sufficiency"] = {
+            "passed":  False,
+            "message": "Skipped — Zerodha not connected",
+        }
+
+    # ── 4. Max daily loss guard ───────────────────────────────────────────────
+    try:
+        rows = db.execute_query("""
+            SELECT COALESCE(SUM(pnl_points * quantity), 0) AS today_pnl
+            FROM trade_execution_log
+            WHERE trade_status = 'CLOSED'
+              AND DATE(trade_time) = CURRENT_DATE
+        """)
+        today_pnl   = float((rows[0] if rows else {}).get("today_pnl", 0))
+        max_loss_pct = config.trading.max_daily_loss          # e.g. 5.0 (%)
+        capital      = paper_engine.initial_capital
+        max_loss_rs  = round(capital * max_loss_pct / 100, 2)
+        already_lost = abs(today_pnl) if today_pnl < 0 else 0.0
+        remaining    = round(max_loss_rs - already_lost, 2)
+        dl_ok        = remaining > 0
+        checks["daily_loss_guard"] = {
+            "passed":                 dl_ok,
+            "today_pnl_rs":           round(today_pnl, 2),
+            "max_daily_loss_rs":      max_loss_rs,
+            "remaining_loss_budget_rs": remaining,
+            "message": (
+                f"Within loss limit — lost ₹{already_lost:,.0f} of ₹{max_loss_rs:,.0f} max"
+                if dl_ok
+                else f"Daily loss ceiling hit — lost ₹{already_lost:,.0f} ≥ max ₹{max_loss_rs:,.0f}"
+            ),
+        }
+    except Exception as exc:
+        checks["daily_loss_guard"] = {"passed": False, "message": f"PnL check failed: {exc}"}
+
+    all_passed = all(c.get("passed", False) for c in checks.values())
+    return {
+        "go":      all_passed,
+        "message": "All checks passed — safe to start live trading"
+                   if all_passed else "One or more checks failed — live trading blocked",
+        "checks":  checks,
+    }
+
+
+@router.post("/live/start")
+def start_live():
+    pf = _run_preflight()
+    if not pf["go"]:
+        return {"status": "error", "message": pf["message"], "preflight": pf}
+    paper_engine.start(mode="LIVE")
+    return {"status": "success", "message": "Live trading started", "state": paper_engine.status()}
+
+
+@router.post("/live/stop")
+def stop_live():
+    paper_engine.stop()
+    return {"status": "success", "message": "Live trading stopped", "state": paper_engine.status()}
+
+
+@router.get("/live/status")
+def get_live_status():
+    st = paper_engine.status()
+    return {"status": "success", "live": st, "is_live_mode": st.get("mode") == "LIVE"}
+
+
+@router.get("/live/preflight")
+def live_preflight():
+    """
+    Run all pre-live safety checks and return a structured go/no-go report.
+    Checks: Zerodha session, instrument_master, margin sufficiency, daily loss guard.
+    """
+    return {"status": "success", **_run_preflight()}
 
 
 @router.get("/paper/trades")
@@ -424,6 +576,12 @@ async def daily_init(background_tasks: BackgroundTasks):
             step("ML Model", True, f"Loaded — version {info['version']}")
         else:
             step("ML Model", False, "No saved model found")
+        # Also reload all-model engine
+        try:
+            from trading.signal_engine import multi_signal_engine
+            multi_signal_engine.reload_all()
+        except Exception:
+            pass
     except Exception as e:
         step("ML Model", False, str(e))
 

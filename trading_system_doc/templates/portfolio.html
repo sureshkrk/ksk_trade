@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Portfolio & P&L - Trading Pro{% endblock %}
+{% block page_title %}Portfolio & P&L{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <!-- P&L Summary Cards -->
+    <div class="row g-4 mb-4">
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-success">
+                    <i class="fas fa-chart-line"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="total-profit">₹0</h3>
+                    <p>Total Profit</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-danger">
+                    <i class="fas fa-chart-line-down"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="total-loss">₹0</h3>
+                    <p>Total Loss</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-info">
+                    <i class="fas fa-wallet"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="net-pnl">₹0</h3>
+                    <p>Net P&L</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stat-card">
+                <div class="stat-icon bg-warning">
+                    <i class="fas fa-percent"></i>
+                </div>
+                <div class="stat-details">
+                    <h3 id="portfolio-return">0%</h3>
+                    <p>Portfolio Return</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- P&L Chart -->
+    <div class="row mb-4">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-chart-area"></i> P&L Over Time</h5>
+                </div>
+                <div class="card-body">
+                    <canvas id="pnlTimeChart" height="100"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Position-wise P&L -->
+    <div class="row">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-table"></i> Position-wise P&L</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Strategy</th>
+                                    <th>Symbol</th>
+                                    <th>Entry</th>
+                                    <th>Exit</th>
+                                    <th>P&L</th>
+                                    <th>%</th>
+                                </tr>
+                            </thead>
+                            <tbody id="position-pnl-tbody">
+                                <tr>
+                                    <td colspan="7" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// Load portfolio data
+// Implementation similar to dashboard
+</script>
+{% endblock %}

@@ -26,6 +26,7 @@ from datetime import datetime
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 import xgboost as xgb
 import lightgbm as lgb
@@ -104,6 +105,14 @@ class MultiModelTrainer:
 
         actual_sessions = df['candle_time'].dt.date.nunique()
         actual_rows     = len(df)
+
+        # ── 30-session gate: refuse to train on insufficient data ─────────────
+        if actual_sessions < MIN_SESSIONS:
+            raise ValueError(
+                f'Insufficient data: only {actual_sessions} trading sessions available. '
+                f'Need at least {MIN_SESSIONS}. '
+                f'Run populate_training_data.py first, then re-trigger training.'
+            )
         logger.info(f'Loaded {actual_rows} candles across {actual_sessions} sessions')
         self._cb('loading', f'Loaded {actual_rows} candles ({actual_sessions} sessions)', 15)
 
@@ -214,10 +223,24 @@ class MultiModelTrainer:
         self.performance_metrics['gradient_boost'] = m
         return model, m
 
+    def train_logistic_regression(self, X_train, y_train, X_test, y_test):
+        """Simple baseline: fast, interpretable, good direction predictor."""
+        self._cb('training', 'Training Logistic Regression…', 76)
+        model = LogisticRegression(
+            C=0.5, max_iter=1000, class_weight='balanced',
+            solver='lbfgs', random_state=42,
+        )
+        model.fit(X_train, y_train)
+        m = self._metrics('LogisticRegression', y_train, y_test,
+                          model.predict(X_train), model.predict(X_test))
+        self.models['logistic_regression'] = model
+        self.performance_metrics['logistic_regression'] = m
+        return model, m
+
     def train_ensemble(self, X_train, y_train, X_test, y_test):
-        """Stacked meta-model: uses probability outputs from 4 base models."""
-        self._cb('training', 'Training Ensemble meta-model…', 82)
-        base = ['xgboost', 'lightgbm', 'random_forest', 'gradient_boost']
+        """Stacked meta-model: uses probability outputs from all 5 base models."""
+        self._cb('training', 'Training Ensemble meta-model…', 83)
+        base = ['xgboost', 'lightgbm', 'random_forest', 'gradient_boost', 'logistic_regression']
         tr_meta = np.column_stack([self.models[b].predict_proba(X_train)[:, 1] for b in base])
         te_meta = np.column_stack([self.models[b].predict_proba(X_test)[:, 1]  for b in base])
         meta = lgb.LGBMClassifier(
@@ -233,8 +256,8 @@ class MultiModelTrainer:
 
     # ── Orchestration ──────────────────────────────────────────────────────────
 
-    def train_all_models(self, X, y):
-        """Train all 5 models (4 base + ensemble) on pre-loaded X, y arrays."""
+    def train_all_models(self, X, y, raw_df=None):
+        """Train all 6 ML models + optional LSTM on pre-loaded X, y arrays."""
         logger.info('=' * 70)
         logger.info('TRAINING ALL 5 MODELS')
         logger.info('=' * 70)
@@ -249,7 +272,25 @@ class MultiModelTrainer:
         self.train_lightgbm(X_tr, y_tr, X_te, y_te)
         self.train_random_forest(X_tr, y_tr, X_te, y_te)
         self.train_gradient_boost(X_tr, y_tr, X_te, y_te)
+        self.train_logistic_regression(X_tr, y_tr, X_te, y_te)
         self.train_ensemble(X_tr, y_tr, X_te, y_te)
+
+        # ── LSTM (Model 6) — optional, requires PyTorch ────────────────────────
+        self._cb('training', 'Training LSTM (GPU)…', 87)
+        try:
+            from models.lstm_trainer import LSTMTradingClassifier
+            lstm_trainer = LSTMTradingClassifier()
+            if lstm_trainer._available and raw_df is not None and len(raw_df) > 100:
+                lstm_metrics = lstm_trainer.train(raw_df)
+                if lstm_metrics:
+                    self.performance_metrics['lstm'] = lstm_metrics
+                    logger.info(f'LSTM trained: F1={lstm_metrics.get("f1", 0):.4f}')
+            elif not lstm_trainer._available:
+                logger.info('LSTM skipped — PyTorch not installed')
+            else:
+                logger.info('LSTM skipped — insufficient raw data passed')
+        except Exception as e:
+            logger.warning(f'LSTM training skipped (non-fatal): {e}')
 
         # Comparison table
         comp = pd.DataFrame(self.performance_metrics).T
@@ -274,7 +315,7 @@ class MultiModelTrainer:
         best_f1   = -1.0
         best_name = None
 
-        for name in ['xgboost', 'lightgbm', 'random_forest', 'gradient_boost', 'ensemble']:
+        for name in ['xgboost', 'lightgbm', 'random_forest', 'gradient_boost', 'logistic_regression', 'ensemble']:
             path = os.path.join(_SAVED_DIR, f'{name}_model.pkl')
             joblib.dump({
                 'model':           self.models[name],
@@ -289,6 +330,13 @@ class MultiModelTrainer:
             if self.performance_metrics[name]['f1'] > best_f1:
                 best_f1   = self.performance_metrics[name]['f1']
                 best_name = name
+
+        # Check if LSTM beat all tree models
+        lstm_metrics = self.performance_metrics.get('lstm', {})
+        if lstm_metrics and lstm_metrics.get('f1', 0) > best_f1:
+            best_f1   = lstm_metrics['f1']
+            best_name = 'lstm'
+            logger.info(f'  LSTM is best model! F1={best_f1:.4f}')
 
         # Copy best model to fixed path so signal_engine picks it up
         best_src = os.path.join(_SAVED_DIR, f'{best_name}_model.pkl')
@@ -335,8 +383,11 @@ def main():
     args = ap.parse_args()
 
     trainer = MultiModelTrainer()
-    X, y   = trainer.load_and_prepare_data(sessions=args.sessions)
-    trainer.train_all_models(X, y)
+    raw_df  = trainer.db.read_sql(
+        "SELECT * FROM master_trading_feature_table ORDER BY candle_time"
+    )
+    X, y = trainer.load_and_prepare_data(sessions=args.sessions)
+    trainer.train_all_models(X, y, raw_df=raw_df)
     trainer.save_all_models()
     logger.info('ALL MODELS TRAINED AND SAVED')
 

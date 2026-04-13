@@ -54,9 +54,17 @@ selenium==4.16.0
 webdriver-manager==4.0.1
 undetected-chromedriver==3.5.4
 
-# Deep Learning (for LSTM)
-tensorflow==2.15.0
-keras==2.15.0
+# Deep Learning (for LSTM) — GPU-accelerated via PyTorch+CUDA
+# Install command: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+torch>=2.5.1
+torchvision
+torchaudio
+
+# Text Sentiment Analysis for trading features
+vaderSentiment>=3.3.2         # Rule-based, zero download, fast
+textblob>=0.18.0              # Simple NLP fallback
+transformers>=4.40.0          # Optional: enables FinBERT (ProsusAI/finbert)
+sentencepiece>=0.2.0          # Required by some transformers tokenizers
 
 # Additional ML
 catboost==1.2.2

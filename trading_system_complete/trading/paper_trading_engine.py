@@ -6,7 +6,7 @@ signals from SignalEngine.  All trades are recorded in trade_execution_log
 with strategy_name = 'PAPER_TRADING'.
 
 Rules:
-  • 1 lot = 75 units (current NFO lot size)
+  • 1 lot = 65 units (NIFTY NFO lot size, revised 2025)
   • At most 1 open position at a time (keeps things simple & risk-controlled)
   • SL  = entry ± 1.5 × ATR
   • TGT = entry ± 2.5 × ATR   (R:R ≈ 1.67)
@@ -30,10 +30,12 @@ import pytz
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from utils.database import db
 from utils.notification_service import notify
+from config.settings import config
+from utils.zerodha_client import zerodha_client
 
 IST           = pytz.timezone("Asia/Kolkata")
 SQUAREOFF     = dt_time(15, 20)          # 3:20 PM
-LOT_SIZE      = 75                       # NIFTY Futures lot size (2024)
+LOT_SIZE      = 65                       # NIFTY Futures lot size (changed from 75 → 65 in 2025)
 MIN_CONF      = 62                       # minimum confidence to open a new trade
 EXIT_CONF_MIN = 54                       # minimum confidence to EXIT an opposite trade
 SL_MULTIPLIER = 1.5                      # initial SL = entry ± 1.5 × ATR
@@ -53,14 +55,23 @@ class _PaperTradingEngine:
         self._closed_today: list = []
         self._squaredoff     = False        # flag: EOD square-off done today
         self._last_sq_date   = None         # date of last EOD square-off
+        self.mode            = "PAPER"      # PAPER or LIVE; strategy logic stays identical
         self._load_capital()
 
     # ─────────────────────────────────────────────────────────────────────────
     # Public
     # ─────────────────────────────────────────────────────────────────────────
 
-    def start(self):
+    def start(self, mode: str = "PAPER"):
         with self._lock:
+            req_mode = (mode or "PAPER").upper()
+            if req_mode not in ("PAPER", "LIVE"):
+                raise ValueError("mode must be PAPER or LIVE")
+
+            if req_mode == "LIVE" and not zerodha_client.is_connected:
+                raise RuntimeError("LIVE mode requires Zerodha connection")
+
+            self.mode = req_mode
             self.is_active = True
             # Reset closed_today if we're starting on a new calendar day
             today = date.today()
@@ -68,7 +79,10 @@ class _PaperTradingEngine:
                 self._closed_today = []
                 self._squaredoff   = False
             self._load_capital()
-        logger.info(f"PaperTradingEngine: STARTED (capital ₹{self.capital:,.0f})")
+        logger.info(
+            f"PaperTradingEngine: STARTED mode={self.mode} "
+            f"(capital ₹{self.capital:,.0f})"
+        )
 
     def stop(self):
         with self._lock:
@@ -130,6 +144,7 @@ class _PaperTradingEngine:
         realized   = sum(p.get("pnl", 0.0) for p in closed)
         return {
             "is_active":      self.is_active,
+            "mode":           self.mode,
             "capital":        round(self.capital, 2),
             "initial_capital": round(self.initial_capital, 2),
             "open_count":     len(open_pos),
@@ -149,7 +164,12 @@ class _PaperTradingEngine:
     # ─────────────────────────────────────────────────────────────────────────
 
     def _load_capital(self):
-        """Set initial capital from Zerodha live margin (if connected) or DB setting."""
+        """Set initial capital from:
+           1. Zerodha live margin  (LIVE mode, if connected & >= ₹1 lakh)
+           2. user_master DB setting
+           3. config.trading.default_capital  (.env DEFAULT_CAPITAL)
+           4. Hardcoded fallback ₹5 lakhs
+        """
         # Priority 1: Zerodha live margin — paper trading mirrors real account balance
         try:
             from utils.zerodha_client import zerodha_client
@@ -175,6 +195,16 @@ class _PaperTradingEngine:
                 if cap > 0:
                     self.initial_capital = cap
                     self.capital         = cap
+                    return
+        except Exception:
+            pass
+        # Priority 3: .env / config setting (DEFAULT_CAPITAL)
+        try:
+            cfg_cap = float(config.trading.default_capital)
+            if cfg_cap > 0:
+                self.initial_capital = cfg_cap
+                self.capital         = cfg_cap
+                logger.info(f"PaperEngine: capital set from config ₹{cfg_cap:,.0f}")
         except Exception:
             pass
 
@@ -229,12 +259,32 @@ class _PaperTradingEngine:
         if any(p["direction"] == direction for p in self._open):
             return
 
-        # Reject if max capital at risk exceeded (simple check: 1 lot margin ~20%)
+        # Max daily loss guard — block new entries once the daily loss ceiling is hit
+        try:
+            max_loss_pct = config.trading.max_daily_loss   # e.g. 5.0 = 5 %
+            max_loss_rs  = self.initial_capital * max_loss_pct / 100
+            realized_pnl = sum(p.get("net_pnl", 0.0) for p in self._closed_today)
+            if realized_pnl <= -max_loss_rs:
+                logger.warning(
+                    f"PaperEngine: max daily loss ₹{max_loss_rs:,.0f} reached "
+                    f"(lost ₹{abs(realized_pnl):,.0f}) — no new {direction} entry"
+                )
+                return
+        except Exception:
+            pass
+
+        # Capital / margin check
         notional = price * LOT_SIZE
         margin   = notional * 0.20          # NIFTY futures ~20% margin
         if margin > self.capital * 0.8:     # leave 20% buffer
-            logger.warning(f"PaperEngine: insufficient capital for new trade (need ~₹{margin:,.0f})")
-            return
+            if self.mode == "LIVE":
+                logger.warning(f"PaperEngine LIVE: insufficient capital for new trade (need ~₹{margin:,.0f})")
+                return
+            else:
+                logger.warning(
+                    f"PaperEngine PAPER: margin check advisory — need ~₹{margin:,.0f}, "
+                    f"have ₹{self.capital:,.0f} (proceeding in paper mode)"
+                )
 
         if direction == "BUY":
             sl  = round(price - atr * SL_MULTIPLIER, 2)
@@ -257,15 +307,28 @@ class _PaperTradingEngine:
             "trailing_sl":  sl,            # moves toward entry/profit as price advances
             "peak_price":   round(price, 2),# best price seen (high for BUY, low for SELL)
             "atr":          atr,
+            "initial_risk": round(abs(price - sl), 2),
             "entry_time":   now.isoformat(),
             "confidence":   conf,
             "model_ver":    signal.get("model_ver", "RULE_BASED"),
             "tier":         signal.get("tier", "RULE_BASED"),
             "time_slot":    time_slot,
+            "exec_mode":    self.mode,
+            "entry_order_id": None,
+            "exit_order_id":  None,
             "pnl":          0.0,
             "net_pnl":      0.0,
             "brokerage":    0.0,
         }
+
+        if self.mode == "LIVE":
+            try:
+                entry_oid = self._place_live_order(direction, LOT_SIZE)
+                pos["entry_order_id"] = entry_oid
+            except Exception as e:
+                logger.warning(f"PaperEngine LIVE entry failed: {e}")
+                return
+
         self._open.append(pos)
         self._db_open(pos)
         logger.info(
@@ -313,7 +376,34 @@ class _PaperTradingEngine:
         For SELL: trailing_sl = min_price_seen + TRAIL_MULT × ATR  (only moves down)
         """
         atr        = pos.get("atr", FALLBACK_ATR) or FALLBACK_ATR
-        trail_dist = atr * TRAIL_MULT
+        risk       = max(pos.get("initial_risk", 0.0) or 0.0, 0.01)
+        entry      = pos.get("entry_price", price)
+        conf       = float(pos.get("confidence", 50) or 50)
+
+        if pos["direction"] == "BUY":
+            favorable = price - entry
+        else:
+            favorable = entry - price
+        r_mult = favorable / risk
+
+        # Once trade reaches 1R, lock to break-even; after 1.8R tighten trailing.
+        if r_mult >= 1.0:
+            if pos["direction"] == "BUY":
+                breakeven_sl = round(entry + max(0.1 * risk, 0.2), 2)
+                if breakeven_sl > pos["trailing_sl"]:
+                    pos["trailing_sl"] = breakeven_sl
+            else:
+                breakeven_sl = round(entry - max(0.1 * risk, 0.2), 2)
+                if breakeven_sl < pos["trailing_sl"]:
+                    pos["trailing_sl"] = breakeven_sl
+
+        dynamic_trail_mult = TRAIL_MULT
+        if r_mult >= 1.8:
+            dynamic_trail_mult = 0.9
+        if conf >= 80 and r_mult >= 1.2:
+            dynamic_trail_mult = min(dynamic_trail_mult, 0.8)
+
+        trail_dist = atr * dynamic_trail_mult
         if pos["direction"] == "BUY":
             if price > pos["peak_price"]:
                 pos["peak_price"] = price
@@ -336,6 +426,13 @@ class _PaperTradingEngine:
                 pos["trailing_sl"] = new_tsl
 
     def _close(self, pos: dict, exit_price: float, reason: str):
+        if self.mode == "LIVE":
+            try:
+                exit_side = "SELL" if pos["direction"] == "BUY" else "BUY"
+                pos["exit_order_id"] = self._place_live_order(exit_side, pos["qty"])
+            except Exception as e:
+                logger.warning(f"PaperEngine LIVE exit failed: {e}")
+
         if pos["direction"] == "BUY":
             pts = exit_price - pos["entry_price"]
         else:
@@ -371,7 +468,7 @@ class _PaperTradingEngine:
                 direction=pos["direction"],
                 entry_price=pos["entry_price"],
                 exit_price=exit_price,
-                pnl_rs=pnl,
+                pnl_rs=net_pnl,
                 reason=reason,
                 mode="PAPER",
             )
@@ -537,9 +634,10 @@ class _PaperTradingEngine:
                      trade_direction, entry_price, quantity,
                      sl_price, target_price, trailing_sl,
                      confidence_score, model_version, time_slot, trade_status)
-                VALUES (NOW(), NOW(), 'PAPER_TRADING',
+                 VALUES (NOW(), NOW(), %s,
                         %s, %s, %s, %s, %s, %s, %s, %s, %s, 'OPEN')
             """, (
+                 "LIVE_TRADING" if pos.get("exec_mode") == "LIVE" else "PAPER_TRADING",
                 pos["direction"], pos["entry_price"], pos["qty"],
                 pos["sl"],        pos["target"],
                 pos.get("trailing_sl", pos["sl"]),
@@ -557,6 +655,7 @@ class _PaperTradingEngine:
         else:
             mfe = round(pos["entry_price"] - pk, 2)
         trade_id = None
+        strategy_name = "LIVE_TRADING" if pos.get("exec_mode") == "LIVE" else "PAPER_TRADING"
         try:
             rows = db.execute_query("""
                 UPDATE trade_execution_log SET
@@ -572,7 +671,7 @@ class _PaperTradingEngine:
                     updated_at               = NOW()
                 WHERE ctid IN (
                     SELECT ctid FROM trade_execution_log
-                    WHERE strategy_name   = 'PAPER_TRADING'
+                                        WHERE strategy_name   = %s
                       AND trade_status    = 'OPEN'
                       AND trade_direction = %s
                       AND entry_price     = %s
@@ -585,7 +684,7 @@ class _PaperTradingEngine:
                 pos["exit_price"], pos.get("pnl_points", 0),
                 pos.get("trailing_sl", pos.get("sl")), mfe,
                 pos.get("brokerage", 0), pos.get("stt", 0), pos.get("net_pnl", 0),
-                pos["exit_reason"], pos["direction"], pos["entry_price"],
+                pos["exit_reason"], strategy_name, pos["direction"], pos["entry_price"],
             ))
             if rows:
                 trade_id = rows[0]["trade_id"] if isinstance(rows[0], dict) else rows[0][0]
@@ -599,6 +698,38 @@ class _PaperTradingEngine:
                 trade_analyzer.trigger_async(int(trade_id))
             except Exception as e:
                 logger.debug(f"PaperEngine: analysis trigger failed — {e}")
+
+    def _resolve_live_tradingsymbol(self) -> tuple[str, str]:
+        """Resolve nearest active NIFTY futures instrument for live execution."""
+        rows = db.execute_query("""
+            SELECT tradingsymbol, COALESCE(exchange, 'NFO') AS exchange
+            FROM instrument_master
+            WHERE is_active = TRUE
+              AND COALESCE(underlying, symbol, name) ILIKE 'NIFTY%'
+              AND instrument_type IN ('FUT', 'FUTIDX')
+              AND expiry_date >= CURRENT_DATE
+            ORDER BY expiry_date ASC
+            LIMIT 1
+        """)
+        if not rows:
+            raise RuntimeError("No active NIFTY futures instrument in instrument_master")
+        row = rows[0]
+        return row.get("tradingsymbol"), row.get("exchange") or "NFO"
+
+    def _place_live_order(self, side: str, qty: int) -> str:
+        """Place live market order on Zerodha for NIFTY futures."""
+        if not zerodha_client.is_connected:
+            raise RuntimeError("Zerodha not connected")
+        symbol, exchange = self._resolve_live_tradingsymbol()
+        return zerodha_client.place_order(
+            tradingsymbol=symbol,
+            exchange=exchange,
+            transaction_type=side,
+            quantity=int(qty),
+            product="MIS",
+            order_type="MARKET",
+            validity="DAY",
+        )
 
 
 # ── Public singleton ──────────────────────────────────────────────────────────

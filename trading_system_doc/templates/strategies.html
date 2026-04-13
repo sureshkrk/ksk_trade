@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Strategies - Trading Pro{% endblock %}
+{% block page_title %}Strategy Management{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+    <div class="row">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header">
+                    <h5><i class="fas fa-brain"></i> Trading Strategies</h5>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-hover" id="strategies-table">
+                            <thead>
+                                <tr>
+                                    <th>Strategy Name</th>
+                                    <th>Type</th>
+                                    <th>Win Rate</th>
+                                    <th>Total Trades</th>
+                                    <th>Avg Profit</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td colspan="7" class="text-center">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+$(document).ready(function() {
+    loadStrategies();
+});
+
+async function loadStrategies() {
+    try {
+        const response = await fetch('/api/strategies');
+        const data = await response.json();
+        
+        const tbody = $('#strategies-table tbody');
+        if (data.status === 'success' && data.strategies && data.strategies.length > 0) {
+            tbody.html(data.strategies.map(strat => `
+                <tr>
+                    <td>${strat.strategy_name}</td>
+                    <td>${strat.strategy_type}</td>
+                    <td>${(strat.win_rate_percent || 0).toFixed(2)}%</td>
+                    <td>${strat.total_trades || 0}</td>
+                    <td>₹${(strat.avg_profit_points || 0).toFixed(2)}</td>
+                    <td>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" ${strat.is_active ? 'checked' : ''}>
+                        </div>
+                    </td>
+                    <td>
+                        <button class="btn btn-sm btn-info"><i class="fas fa-edit"></i></button>
+                    </td>
+                </tr>
+            `).join(''));
+        } else {
+            tbody.html('<tr><td colspan="7" class="text-center">No strategies configured</td></tr>');
+        }
+    } catch (error) {
+        console.error('Error:', error);
+        $('#strategies-table tbody').html('<tr><td colspan="7" class="text-center text-danger">Error loading data</td></tr>');
+    }
+}
+</script>
+{% endblock %}

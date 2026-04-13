@@ -618,14 +618,16 @@ def enrich_master_with_fii_dii(conn):
 
 def run_feature_calculator():
     logger.info("─" * 60)
-    logger.info("[STEP 12] Running critical feature calculator...")
+    logger.info("[STEP 12] Running FeatureImputer — backfilling ALL calculable columns …")
     try:
-        from pipelines.critical_feature_calculator import CriticalFeatureCalculator
-        calc = CriticalFeatureCalculator()
-        calc.run()
-        logger.info("  ✓ Critical features calculated")
+        from pipelines.feature_imputer import FeatureImputer
+        imputer = FeatureImputer()
+        imputer.backfill_all()
+        logger.info("  ✓ FeatureImputer: all calculable columns backfilled")
     except Exception as e:
-        logger.warning(f"  Feature calculator (non-fatal): {e}")
+        logger.warning(f"  FeatureImputer (non-fatal): {e}")
+        import traceback
+        logger.debug(traceback.format_exc())
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

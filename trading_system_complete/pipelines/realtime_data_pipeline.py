@@ -20,6 +20,8 @@ from utils.zerodha_client import zerodha_client
 from utils.corporate_events_fetcher import CorporateEventsFetcher
 from pipelines.enhanced_feature_calculator import EnhancedFeatureCalculator
 from pipelines.critical_feature_calculator import CriticalFeatureCalculator
+from pipelines.feature_imputer import FeatureImputer
+from utils.text_sentiment import TextSentimentExtractor
 
 logger.remove()
 logger.add(sys.stdout, level=config.logging.level)
@@ -39,6 +41,9 @@ class RealTimeDataPipeline:
         # Initialize enhanced feature calculator
         self.feature_calculator = EnhancedFeatureCalculator(self.db)
         self.critical_calculator = CriticalFeatureCalculator()
+        self.feature_imputer     = FeatureImputer(db=self.db)
+        self.sentiment_extractor = TextSentimentExtractor(db=self.db)
+        self._sentiment_cache: dict = {}   # {date_str: sentiment_features}
         self.is_running = False
         # Initialize corporate events fetcher
         self.events_fetcher = CorporateEventsFetcher()
@@ -648,14 +653,11 @@ class RealTimeDataPipeline:
             logger.info("Step 2: Loading historical data...")
             
             # Get last 100 candles for indicators
-            historical_query = """
-                SELECT * FROM nifty_3m_candle 
-                WHERE candle_time <= %s
-                ORDER BY candle_time DESC
-                LIMIT 100
-            """
             historical_df = self.db.read_sql(
-                historical_query.replace('%s', f"'{candle_time}'")
+                "SELECT * FROM nifty_3m_candle "
+                "WHERE candle_time <= %(ct)s "
+                "ORDER BY candle_time DESC LIMIT 100",
+                params={'ct': candle_time}
             )
             
             if historical_df.empty:
@@ -676,13 +678,19 @@ class RealTimeDataPipeline:
                 ORDER BY candle_time ASC
             """
             intraday_df = self.db.read_sql(intraday_query)
-            
+
+            # Flag: is intraday data REAL today's data (not fallback)?
+            # Used below to guard day_high/day_low from being corrupted by
+            # historical data on the very first candle of the trading day.
+            intraday_df_is_today = not intraday_df.empty
+
             # If no intraday data yet (first candle of day), use recent historical
+            # ONLY for indicator calculation — NOT for day_high/day_low/day_open
             if intraday_df.empty:
                 logger.warning("⚠️ No intraday data yet (first candle), using historical")
                 intraday_df = historical_df.tail(50).copy()
-            
-            logger.info(f"✓ Loaded {len(intraday_df)} intraday candles")
+
+            logger.info(f"✓ Loaded {len(intraday_df)} intraday candles (today={intraday_df_is_today})")
             
             # ========================================
             # STEP 4: CALCULATE TECHNICAL INDICATORS
@@ -767,9 +775,25 @@ class RealTimeDataPipeline:
                 'macd_histogram': self.safe_float(latest_indicators.get('macd_histogram')),
                 
                 # ==================== INTRADAY FEATURES ====================
-                'day_open': self.safe_float(intraday_df.iloc[0]['open_price'] if not intraday_df.empty else spot_data.get('open')),
-                'day_high': self.safe_float(intraday_df['high_price'].max() if not intraday_df.empty else spot_data.get('high')),
-                'day_low': self.safe_float(intraday_df['low_price'].min() if not intraday_df.empty else spot_data.get('low')),
+                # day_open: Zerodha ohlc.open — day's fixed opening price, constant all day
+                'day_open': self.safe_float(spot_data.get('open')),
+                # day_high/day_low: Zerodha ohlc.high/low are live running day H/L.
+                # Also take max/min with stored TODAY candles as safety net.
+                # CRITICAL: only compare with intraday_df when it contains REAL today's
+                # candles (intraday_df_is_today=True). On the very first cycle (empty today),
+                # the fallback is historical data from prior days — mixing that in would
+                # give a completely wrong day_high/day_low.
+                'day_high': self.safe_float(max(
+                    float(spot_data.get('high') or 0),
+                    float(intraday_df['high_price'].max()) if intraday_df_is_today else 0.0
+                )),
+                'day_low': self.safe_float(
+                    float(spot_data.get('low') or 0) if not intraday_df_is_today
+                    else min(
+                        float(spot_data.get('low') or float('inf')),
+                        float(intraday_df['low_price'].min())
+                    )
+                ),
                 'day_close': self.safe_float(spot_price),
                 'close_return': self.safe_float(latest_indicators.get('close_return')),
                 'candle_body': self.safe_float(latest_indicators.get('candle_body')),
@@ -850,7 +874,11 @@ class RealTimeDataPipeline:
                 'regime_change_flag': self.safe_bool(False),
                 
                 # ==================== MARKET REGIME ====================
-                **market_regime,
+                # Map regime_label → volatility_regime (ADX-based: TRENDING_UP/DOWN/RANGING)
+                # Overwrites the ATR-percentile-based vol_regime with the more trading-relevant
+                # trend vs range regime; the percentile info is preserved in volatility_percentile
+                'volatility_regime': market_regime.get('regime_label', vol_regime),
+                **{k: v for k, v in market_regime.items() if k != 'regime_label'},
                 
                 # ==================== GLOBAL MARKETS ====================
                 **global_data,
@@ -1055,8 +1083,163 @@ class RealTimeDataPipeline:
             self.db.upsert('master_trading_feature_table', df, ['candle_time'])
             logger.info(f"✓ Saved {len(filtered)} columns to master table for {features.get('candle_time')}")
 
+            # ── Post-upsert: compute derived features for this candle window ──
+            try:
+                candle_time = features.get('candle_time')
+                if candle_time is not None:
+                    # Fetch a rolling 60-candle window ending at this candle
+                    window_df = pd.read_sql(
+                        "SELECT * FROM master_trading_feature_table "
+                        "WHERE candle_time <= %s ORDER BY candle_time DESC LIMIT 60",
+                        self.db.engine,
+                        params=(candle_time,),
+                    ).sort_values('candle_time').reset_index(drop=True)
+                    if not window_df.empty:
+                        imputed = self.feature_imputer.compute_for_window(window_df)
+                        # BUG FIX: result was previously discarded — now save it back
+                        if imputed is not None and not imputed.empty:
+                            self._save_imputed_features(imputed, candle_time)
+            except Exception as _fi_err:
+                logger.debug(f"FeatureImputer compute_for_window: {_fi_err}")
+
+            # ── Sentiment: inject once per trading day (cached) ───────────────
+            try:
+                candle_time = features.get('candle_time')
+                if candle_time is not None:
+                    date_str = str(candle_time)[:10]
+                    if date_str not in self._sentiment_cache:
+                        import datetime as _dt
+                        trade_dt = _dt.date.fromisoformat(date_str)
+                        self._sentiment_cache[date_str] = (
+                            self.sentiment_extractor.score_headlines_for_date(trade_dt)
+                        )
+                    sent_feat = self._sentiment_cache.get(date_str, {})
+                    if sent_feat:
+                        placeholders = ', '.join(f"{k} = COALESCE({k}, %({k})s)" for k in sent_feat)
+                        self.db.execute_update(
+                            f"UPDATE master_trading_feature_table "
+                            f"SET {placeholders} WHERE candle_time = %(candle_time)s",
+                            {**sent_feat, 'candle_time': candle_time}
+                        )
+            except Exception as _sent_err:
+                logger.debug(f"Sentiment update: {_sent_err}")
+
         except Exception as e:
             logger.error(f"Failed to save to master table: {e}")
+
+    def _save_imputed_features(self, imputed: pd.Series, candle_time):
+        """
+        Save FeatureImputer-derived columns back to master_trading_feature_table
+        for the given candle_time.
+
+        These are the ~150 derived columns (pivot points, Fibonacci, S/R zones,
+        candlestick patterns, opening range, signal composites, institutional flows,
+        etc.) that cannot be computed until a window of prior candles exists.
+
+        Columns already reliably set by calculate_complete_features() are PROTECTED
+        (not overwritten) — we only fill columns that would otherwise be NULL.
+        """
+        # Columns set by calculate_complete_features — do NOT overwrite them
+        # with potentially stale/NaN imputer values.
+        PROTECTED = {
+            'candle_time', 'id', 'created_at',
+            'open_price', 'high_price', 'low_price', 'close_price', 'volume', 'vwap',
+            'rsi_14', 'adx_14', 'atr_14', 'ema_5', 'ema_20', 'ema_50', 'ma_8', 'ma_21',
+            'day_open', 'day_high', 'day_low', 'day_close',
+            'close_return', 'candle_body', 'candle_wick',
+            'lag_close_1', 'lag_close_2', 'lag_close_3',
+            'rolling_vol_5', 'rolling_vol_10', 'rolling_vol_20',
+            'rolling_corr_price_volume', 'price_range', 'atr_percent',
+            'vix_index', 'volatility_regime', 'volatility_percentile',
+            'volatility_zscore', 'atr_percentile', 'vix_percentile',
+            'regime_change_flag', 'trend_strength_score', 'range_bound_score',
+            'breakout_probability', 'mean_reversion_probability', 'regime_confidence',
+            'sgx_return', 'gap_up_down_percent', 'predicted_open_price', 'predicted_trend',
+            'news_sentiment_score', 'volatility_impact_score',
+            'macro_event_impact', 'unexpected_news_impact',
+            'minutes_since_open', 'day_of_week', 'is_expiry', 'time_block', 'days_to_expiry',
+            'capital_available', 'risk_per_trade_percent', 'leverage_used',
+            'margin_required', 'margin_used', 'margin_available', 'portfolio_heat_percent',
+            'volatility_adjustment_factor', 'liquidity_adjustment_factor',
+            'confidence_adjustment_factor', 'final_position_size_percent',
+            # Live options data (from Zerodha)
+            'oi_ce', 'oi_pe', 'oi_change_ce', 'oi_change_pe',
+            'oi_percent_change_ce', 'oi_percent_change_pe',
+            'oi_momentum_ce', 'oi_momentum_pe', 'oi_skewness', 'total_oi',
+            'pcr', 'change_in_pcr', 'max_oi_strike_ce', 'max_oi_strike_pe',
+            'iv_ce', 'iv_pe', 'iv_change_ce', 'iv_change_pe', 'iv_skewness',
+            'delta_ce', 'delta_pe', 'gamma_ce', 'gamma_pe',
+            'theta_ce', 'theta_pe', 'vega_ce', 'vega_pe',
+            'strike_price', 'ltp_ce', 'ltp_pe', 'volume_ce', 'volume_pe',
+            'vwap_ce', 'vwap_pe',
+            'buy_volume', 'sell_volume', 'order_imbalance_ratio',
+            'aggressive_buy_volume', 'aggressive_sell_volume', 'cumulative_volume_delta',
+            'liquidity_score', 'spread_points', 'bid_volume_total', 'ask_volume_total',
+            # Post-trade / signal output (filled elsewhere)
+            'trade_outcome', 'pnl_points', 'pnl_percent',
+            'max_favourable_excursion', 'max_adverse_excursion',
+            'prediction_correct', 'error_type', 'regime_change_flag_exit',
+            'execution_latency_ms', 'slippage_points', 'slippage_percent',
+            'execution_quality_score',
+            'signal_direction', 'signal_confidence',
+            'predicted_move_points', 'predicted_move_percent',
+            'recommended_strike', 'recommended_option_type', 'recommended_expiry',
+            'entry_price_expected', 'stop_loss_expected', 'target_expected',
+            'trailing_sl_points', 'model_prediction', 'model_probability',
+            'retrain_trigger', 'drift_flag', 'feature_drift_score',
+        }
+
+        # Ensure we have the cached column list
+        if not hasattr(self, '_master_columns') or not self._master_columns:
+            cols_res = self.db.execute_query(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name='master_trading_feature_table'"
+            )
+            self._master_columns = {r['column_name'] for r in cols_res}
+
+        update_dict = {}
+        for col, val in imputed.items():
+            if col in PROTECTED:
+                continue
+            if col not in self._master_columns:
+                continue
+            # Skip null/NaN — don't overwrite good existing values with None
+            if val is None:
+                continue
+            try:
+                if pd.isna(val):
+                    continue
+            except (TypeError, ValueError):
+                pass
+            # Convert numpy scalars to Python native
+            if isinstance(val, (np.integer,)):
+                val = int(val)
+            elif isinstance(val, (np.floating,)):
+                if np.isinf(val):
+                    continue
+                val = float(val)
+            elif isinstance(val, (np.bool_,)):
+                val = bool(val)
+            update_dict[col] = val
+
+        if not update_dict:
+            return
+
+        # Build parameterized UPDATE — COALESCE so we never overwrite existing data
+        set_clause = ', '.join(
+            f'"{k}" = COALESCE("{k}", %({k})s)' for k in update_dict
+        )
+        update_dict['_ct'] = candle_time
+        try:
+            self.db.execute_update(
+                f'UPDATE master_trading_feature_table '
+                f'SET {set_clause} WHERE candle_time = %(_ct)s',
+                update_dict
+            )
+            logger.debug(f"✓ Imputed {len(update_dict)-1} derived columns for {candle_time}")
+        except Exception as e:
+            logger.warning(f"_save_imputed_features failed: {e}")
+
     def update_corporate_events(self):
         """
         Update corporate events table
@@ -1085,6 +1268,10 @@ class RealTimeDataPipeline:
             
             # Insert/Update in database
             for _, event in df_events.iterrows():
+                dividend_amount = event.get('dividend_amount')
+                if pd.isna(dividend_amount):
+                    dividend_amount = None
+
                 query = """
                     INSERT INTO nifty_corporate_events 
                     (event_date, symbol, event_type, description, dividend_amount, source)
@@ -1096,7 +1283,7 @@ class RealTimeDataPipeline:
                     event['symbol'],
                     event['event_type'],
                     event['description'],
-                    event.get('dividend_amount'),
+                    dividend_amount,
                     event['source']
                 ))
             

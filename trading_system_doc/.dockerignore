@@ -1,0 +1,41 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+*.spec
+*.log
+*.pid
+
+# Environment
+.env
+.venv/
+venv/
+
+# Logs and runtime
+logs/
+*.pma
+*.db-journal
+
+# Models (large binaries)
+models_saved/
+*.pkl
+*.h5
+*.pt
+*.pth
+
+# Browser cache
+browser_profile/
+chrome_profile/
+finish_page_debug.png
+
+# Test / lint caches
+.pytest_cache/
+.pylint.d/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# VS Code
+.vscode/

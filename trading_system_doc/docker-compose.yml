@@ -1,0 +1,68 @@
+# ===========================================================
+# Trading System – Docker Compose
+# Works with WSL2 backend (Docker Desktop) or native Linux
+# ===========================================================
+
+version: "3.9"
+
+services:
+  # ── PostgreSQL 16 ────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: trading_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-kskraju}
+      POSTGRES_DB: ${DB_NAME:-trading_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d:ro   # auto-apply schema on first start
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Trading Application ───────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading_app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Override DB host so app reaches the Compose `db` service
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-trading_db}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-kskraju}
+      # Zerodha (filled from .env on host)
+      ZERODHA_API_KEY: ${ZERODHA_API_KEY:-}
+      ZERODHA_API_SECRET: ${ZERODHA_API_SECRET:-}
+      ZERODHA_USER_ID: ${ZERODHA_USER_ID:-}
+      ZERODHA_PASSWORD: ${ZERODHA_PASSWORD:-}
+      ZERODHA_TOTP_SECRET: ${ZERODHA_TOTP_SECRET:-}
+      ZERODHA_ACCESS_TOKEN: ${ZERODHA_ACCESS_TOKEN:-}
+      # Trading
+      TRADING_MODE: ${TRADING_MODE:-PAPER}
+      MODEL_CONFIDENCE_THRESHOLD: ${MODEL_CONFIDENCE_THRESHOLD:-0.75}
+      ENABLE_LIVE_TRADING: ${ENABLE_LIVE_TRADING:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./logs:/app/logs
+      - ./models_saved:/app/models_saved
+      - ./browser_profile:/app/browser_profile
+    ports:
+      - "8000:8000"
+    # Give Chrome the right env
+    shm_size: "256mb"
+
+volumes:
+  pgdata:
